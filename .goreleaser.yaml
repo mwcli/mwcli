@@ -43,8 +43,9 @@ winget:
     publisher_support_url: https://github.com/mwcli/mwcli/issues
     release_notes_url: "https://github.com/mwcli/mwcli/releases/tag/{{ .Tag }}"
     tags: [mediawiki, wiki, wikipedia, cli]
-    # Prereleases are not submitted.
-    skip_upload: auto
+    # Not submitted until microsoft/winget-pkgs accepts mwcli.mwcli as a new
+    # package; set back to auto then. Prereleases are never submitted.
+    skip_upload: true
     commit_author:
       name: mwcli-release
       email: mwcli-release@users.noreply.github.com
@@ -62,6 +63,25 @@ winget:
           owner: microsoft
           name: winget-pkgs
           branch: master
+
+scoops:
+  - name: mw
+    description: "A MediaWiki CLI for editors: log in, read and edit pages on any wiki."
+    license: Apache-2.0
+    homepage: https://github.com/mwcli/mwcli
+    directory: bucket
+    # Prereleases are not published.
+    skip_upload: auto
+    commit_author:
+      name: mwcli-release
+      email: mwcli-release@users.noreply.github.com
+    commit_msg_template: "mw {{ .Tag }}"
+    repository:
+      owner: mwcli
+      name: scoop-bucket
+      branch: main
+      # Pushes straight to main of mwcli/scoop-bucket; no review step.
+      token: "{{ .Env.MWCLI_RELEASE_TOKEN }}"
 
 checksum:
   name_template: checksums.txt

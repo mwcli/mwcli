@@ -10,7 +10,14 @@ On Linux and macOS, download an archive from the [releases](https://github.com/m
 go install github.com/mwcli/mwcli/cmd/mw@latest
 ```
 
-On Windows:
+On Windows with Scoop:
+
+```sh
+scoop bucket add mwcli https://github.com/mwcli/scoop-bucket
+scoop install mwcli/mw
+```
+
+or with winget:
 
 ```sh
 winget install mwcli.mwcli

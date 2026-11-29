@@ -45,6 +45,15 @@ go install github.com/mwcli/mwcli/cmd/mw@latest
 
 ### Windows
 
+With Scoop:
+
+```sh
+scoop bucket add mwcli https://github.com/mwcli/scoop-bucket
+scoop install mwcli/mw
+```
+
+or with winget:
+
 ```sh
 winget install mwcli.mwcli
 ```
