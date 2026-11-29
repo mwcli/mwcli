@@ -47,11 +47,11 @@ jobs:
           TAGGED: ${{ steps.version.outputs.tagged }}
         run: |
           if [[ $TAGGED == false ]]; then
-            state=new
+            state="new"
           elif [[ $(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null) == false ]]; then
-            state=done
+            state="done"
           else
-            state=resume
+            state="resume"
           fi
           echo "state=$state" | tee -a "$GITHUB_OUTPUT"
       - if: steps.state.outputs.state == 'new'
