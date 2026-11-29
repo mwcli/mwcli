@@ -99,6 +99,12 @@ release:
     ## Install
 
     ```sh
+    brew install mwcli/tap/mw
+    ```
+
+    or install with Go:
+
+    ```sh
     go install github.com/mwcli/mwcli/cmd/mw@v{{ .Version }}
     ```
 
