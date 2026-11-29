@@ -10,11 +10,13 @@ On Linux and macOS with Homebrew:
 brew install mwcli/tap/mw
 ```
 
-or download an archive from the [releases](https://github.com/mwcli/mwcli/releases) page, or install with Go:
+or with Go:
 
 ```sh
 go install github.com/mwcli/mwcli/cmd/mw@latest
 ```
+
+or download an archive from the [releases](https://github.com/mwcli/mwcli/releases) page.
 
 On Windows with Scoop:
 
