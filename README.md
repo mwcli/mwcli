@@ -37,11 +37,19 @@ See [AGENTS.md](https://github.com/mwcli/mwcli/blob/main/AGENTS.md) for how chan
 
 ### Linux and macOS
 
-Download an archive from the [releases](https://github.com/mwcli/mwcli/releases) page, or install with Go:
+With Homebrew:
+
+```sh
+brew install mwcli/tap/mw
+```
+
+or with Go:
 
 ```sh
 go install github.com/mwcli/mwcli/cmd/mw@latest
 ```
+
+or download an archive from the [releases](https://github.com/mwcli/mwcli/releases) page.
 
 ### Windows
 

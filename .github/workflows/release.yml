@@ -80,6 +80,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MWCLI_RELEASE_TOKEN: ${{ secrets.MWCLI_RELEASE_TOKEN }}
       - if: steps.state.outputs.state != 'done'
+        id: publish
         name: Publish
         env:
           TAG: ${{ steps.version.outputs.tag }}
@@ -92,5 +93,24 @@ jobs:
           # A release resumed after a newer one was published must not become latest.
           latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName -q '.[].tagName' |
             go run ./scripts/check-version -latest)
-          echo "$latest"
+          echo "$latest" | tee -a "$GITHUB_OUTPUT"
           gh release edit "$TAG" --draft=false --prerelease=false --latest="${latest#latest=}"
+      # After Publish, so the archive URLs in the formula resolve. Only the latest
+      # final release is written, so a resumed older release does not downgrade it.
+      - if: steps.publish.outputs.latest == 'true'
+        name: Update the Homebrew formula
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          MWCLI_RELEASE_TOKEN: ${{ secrets.MWCLI_RELEASE_TOKEN }}
+        run: |
+          git clone --depth 1 "https://x-access-token:${MWCLI_RELEASE_TOKEN}@github.com/mwcli/homebrew-tap.git" "$RUNNER_TEMP/tap"
+          go run ./scripts/homebrew-formula "$VERSION" dist/checksums.txt > "$RUNNER_TEMP/tap/Formula/mw.rb"
+          cd "$RUNNER_TEMP/tap"
+          git add Formula/mw.rb
+          if git diff --cached --quiet; then
+            echo "Formula/mw.rb is already at $TAG"
+            exit
+          fi
+          git -c user.name=mwcli-release -c user.email=mwcli-release@users.noreply.github.com commit -m "mw $TAG"
+          git push origin HEAD:main

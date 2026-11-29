@@ -4,11 +4,19 @@ This guide takes you from installing mw to editing a page on your wiki. It uses 
 
 ## 1. Install mw
 
-On Linux and macOS, download an archive from the [releases](https://github.com/mwcli/mwcli/releases) page, or install with Go:
+On Linux and macOS with Homebrew:
+
+```sh
+brew install mwcli/tap/mw
+```
+
+or with Go:
 
 ```sh
 go install github.com/mwcli/mwcli/cmd/mw@latest
 ```
+
+or download an archive from the [releases](https://github.com/mwcli/mwcli/releases) page.
 
 On Windows with Scoop:
 
