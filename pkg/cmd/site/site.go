@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/mwcli/mwcli/internal/apicache"
 	"github.com/mwcli/mwcli/internal/config"
 	"github.com/mwcli/mwcli/internal/sites"
 	"github.com/mwcli/mwcli/pkg/cmdutil"
@@ -154,7 +155,8 @@ func newCmdList(f *cmdutil.Factory) *cobra.Command {
 		Long: heredoc.Doc(`
 			List the added sites, the default one marked with *. --builtin lists the
 			built-in sites instead. --cached lists the wikis given by host or URL whose
-			API mw found and keeps in its cache, with when it found each.
+			API mw found and keeps in its cache, with when it found each; an API that
+			is now an added or built-in site is left out.
 		`),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -162,15 +164,18 @@ func newCmdList(f *cmdutil.Factory) *cobra.Command {
 			if builtin && cached {
 				return cmdutil.FlagErrorf("specify only one of --builtin and --cached")
 			}
-			if cached {
-				return listCached(f)
-			}
 			cfg, err := f.Config()
 			if err != nil {
 				return err
 			}
+			if cached {
+				return listCached(f, cfg)
+			}
 			defer func() {
-				if n := len(f.APICache().Entries); n > 0 && !builtin && ios.IsStdoutTTY() {
+				// Without a valid config the cache cannot be told apart from the
+				// sites, so nothing is reported.
+				if keys, err := notAddedKeys(cfg, f.APICache()); err == nil && len(keys) > 0 && !builtin && ios.IsStdoutTTY() {
+					n := len(keys)
 					fmt.Fprintf(ios.ErrOut, "mw also keeps the API of %d wiki(s) not added; list them with: mw site list --cached\n", n)
 				}
 			}()
@@ -217,17 +222,39 @@ func newCmdList(f *cmdutil.Factory) *cobra.Command {
 	return cmd
 }
 
-func listCached(f *cmdutil.Factory) error {
+// notAddedKeys returns the cached targets, sorted, whose API is not an added
+// or built-in site. The others stay cached, as a page URL given to --wiki is
+// looked up in the cache before the sites. An entry whose API is not a valid
+// URL is not a site, so it is kept to be forgotten.
+func notAddedKeys(cfg *config.Config, c *apicache.Cache) ([]string, error) {
+	if err := sites.CheckPatterns(cfg); err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, k := range c.Keys() {
+		if r, err := sites.ForAPI(cfg, c.Entries[k].API); err == nil && r.Kind != sites.Unregistered {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	return keys, nil
+}
+
+func listCached(f *cmdutil.Factory, cfg *config.Config) error {
 	ios := f.IOStreams
 	c := f.APICache()
-	if len(c.Entries) == 0 {
+	keys, err := notAddedKeys(cfg, c)
+	if err != nil {
+		return err
+	}
+	if len(keys) == 0 {
 		if ios.IsStdoutTTY() {
 			fmt.Fprintln(ios.ErrOut, "No APIs cached")
 		}
 		return nil
 	}
 	rows := [][]string{}
-	for _, k := range c.Keys() {
+	for _, k := range keys {
 		e := c.Entries[k]
 		rows = append(rows, []string{k, e.API, e.Found.Format("2006-01-02")})
 	}

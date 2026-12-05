@@ -202,7 +202,7 @@ func resolved(cfg *config.Config, name string, site *config.Site, kind Kind) Res
 // or alias, an added or built-in site whose API is on that host, else the host
 // itself when name looks like one.
 func Lookup(cfg *config.Config, name string) (Resolved, error) {
-	if err := checkPatterns(cfg); err != nil {
+	if err := CheckPatterns(cfg); err != nil {
 		return Resolved{}, err
 	}
 	name = strings.TrimSpace(name)
@@ -242,7 +242,7 @@ func Lookup(cfg *config.Config, name string) (Resolved, error) {
 // named by the URL itself, which no login can have, so the logins of the
 // existing site are never sent to it.
 func ForAPI(cfg *config.Config, api string) (Resolved, error) {
-	if err := checkPatterns(cfg); err != nil {
+	if err := CheckPatterns(cfg); err != nil {
 		return Resolved{}, err
 	}
 	host, err := config.HostOf(api)

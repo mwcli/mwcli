@@ -2844,3 +2844,55 @@ func TestPageRedirects(t *testing.T) {
 	assert.Contains(t, stderr, `"wikipedia:Foo" is an interwiki title (wikipedia:Foo)`)
 	assert.NotContains(t, stderr, "redirect")
 }
+
+// A cached API that is now an added site is not reported as a wiki not
+// added, and stays in the cache for page URLs.
+func TestCachedAPIOfAddedSiteIsNotListed(t *testing.T) {
+	e := newEnv(t)
+	e.stdoutTTY = true
+	page := e.base + "/wiki/Sandbox"
+	_, stderr, code := e.run("", "page", "view", "Sandbox", "--wiki", page)
+	require.Equal(t, 0, code, stderr)
+	_, stderr, code = e.run("", "site", "list")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "mw also keeps the API of 1 wiki(s) not added")
+
+	_, stderr, code = e.run("", "site", "add", "fake", e.api)
+	require.Equal(t, 0, code, stderr)
+	_, stderr, code = e.run("", "site", "list")
+	require.Equal(t, 0, code, stderr)
+	assert.NotContains(t, stderr, "not added")
+	out, stderr, code := e.run("", "site", "list", "--cached")
+	require.Equal(t, 0, code, stderr)
+	assert.Empty(t, out)
+	assert.Contains(t, stderr, "No APIs cached")
+
+	found := e.wiki.siteinfos
+	_, stderr, code = e.run("", "page", "view", "Sandbox", "--wiki", page)
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, found, e.wiki.siteinfos, "the page URL still uses the cache")
+}
+
+// With a bad host pattern in config.yml the cache cannot be told apart from
+// the sites: --cached fails, and site list reports no count.
+func TestCachedListWithBadPattern(t *testing.T) {
+	e := newEnv(t)
+	e.stdoutTTY = true
+	require.NoError(t, os.MkdirAll(e.dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(e.dir, "config.yml"), []byte("version: 1\nfarms:\n  - name: docs\n    sites:\n      - host: wiki.example.org\n  - name: invalid\n    sites:\n      - host: '*.local'\n"), 0o600))
+	c := apicache.Load()
+	require.NoError(t, c.Put("wiki.example.org", &config.Site{API: "https://wiki.example.org/w/api.php"}))
+	require.NoError(t, c.Put("en.wikipedia.org", &config.Site{API: "https://en.wikipedia.org/w/api.php"}))
+
+	out, stderr, code := e.run("", "site", "list", "--cached")
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out)
+	assert.Contains(t, stderr, "farm invalid")
+	_, stderr, _ = e.run("", "site", "list")
+	assert.NotContains(t, stderr, "not added")
+
+	require.NoError(t, os.WriteFile(filepath.Join(e.dir, "config.yml"), []byte("version: 1\nfarms:\n  - name: docs\n    sites:\n      - host: wiki.example.org\n"), 0o600))
+	out, stderr, code = e.run("", "site", "list", "--cached")
+	require.Equal(t, 0, code, stderr)
+	assert.Empty(t, out, "the added and the built-in site are left out")
+}
