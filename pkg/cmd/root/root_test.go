@@ -293,6 +293,26 @@ func (w *fakeWiki) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			resp["continue"] = map[string]any{"uccontinue": fmt.Sprint(end), "continue": "-||"}
 		}
 		send(resp)
+	case p("list") == "logevents":
+		w.lists = append(w.lists, r.Form)
+		if p("leuser") == "Nobody" {
+			send(map[string]any{"query": map[string]any{"logevents": []any{}}})
+			return
+		}
+		all := []any{
+			map[string]any{"logid": 9, "type": "move", "action": "move", "title": "Old", "ns": 0, "pageid": 7, "logpage": 7, "revid": 303, "user": "Jmnote", "timestamp": "2026-11-22T08:41:00Z", "comment": "Better\ttitle", "params": map[string]any{"target_ns": 0, "target_title": "New", "suppressredirect": false}, "tags": []string{}},
+			map[string]any{"logid": 8, "type": "block", "action": "block", "title": "User:Spammer", "ns": 2, "pageid": 0, "logpage": 0, "user": "Jmnote", "timestamp": "2026-11-21T01:02:03Z", "comment": "Spam", "params": map[string]any{"duration": "1 year", "flags": []string{"nocreate"}, "sitewide": true}, "tags": []string{}},
+			map[string]any{"logid": 7, "type": "delete", "action": "restore", "actionhidden": true, "userhidden": true, "commenthidden": true, "ns": 0, "pageid": 0, "logpage": 0, "timestamp": "2026-11-20T00:00:00Z"},
+		}
+		start, n := 0, 2
+		fmt.Sscan(p("lecontinue"), &start)
+		fmt.Sscan(p("lelimit"), &n)
+		end := min(start+min(n, 2), len(all))
+		resp := map[string]any{"query": map[string]any{"logevents": all[start:end]}}
+		if end < len(all) {
+			resp["continue"] = map[string]any{"lecontinue": fmt.Sprint(end), "continue": "-||"}
+		}
+		send(resp)
 	case p("prop") == "redirects":
 		if p("titles") == "wikipedia:Foo" {
 			send(map[string]any{"query": map[string]any{"interwiki": []any{map[string]string{"title": "wikipedia:Foo", "iw": "wikipedia"}}}})
@@ -2895,4 +2915,80 @@ func TestCachedListWithBadPattern(t *testing.T) {
 	out, stderr, code = e.run("", "site", "list", "--cached")
 	require.Equal(t, 0, code, stderr)
 	assert.Empty(t, out, "the added and the built-in site are left out")
+}
+
+func TestLogList(t *testing.T) {
+	e := newEnv(t)
+	out, stderr, code := e.run("", "log", "list", "--wiki", e.api)
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "9\t2026-11-22T08:41:00Z\tmove/move\tJmnote\tOld\t→ New\tBetter title\n"+
+		"8\t2026-11-21T01:02:03Z\tblock/block\tJmnote\tUser:Spammer\t1 year (nocreate)\tSpam\n"+
+		"7\t2026-11-20T00:00:00Z\tdelete/restore\t(hidden)\t(hidden)\t\t(hidden)\n", out)
+	require.Len(t, e.wiki.lists, 2)
+	first := e.wiki.lists[0]
+	assert.Equal(t, "30", first.Get("lelimit"))
+	assert.Equal(t, "ids|title|type|user|timestamp|comment|details|tags", first.Get("leprop"))
+	for _, k := range []string{"letype", "leaction", "leuser", "letitle", "lenamespace"} {
+		assert.False(t, first.Has(k), k)
+	}
+	assert.Equal(t, "2", e.wiki.lists[1].Get("lecontinue"))
+
+	e.stdoutTTY = true
+	out, stderr, code = e.run("", "log", "list", "--wiki", e.api, "-L", "2")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, heredoc.Doc(`
+		2026-11-22 08:41  move/move    Jmnote  Old           → New              Better title
+		2026-11-21 01:02  block/block  Jmnote  User:Spammer  1 year (nocreate)  Spam
+	`), out)
+	_, stderr, code = e.run("", "log", "list", "--wiki", e.api, "--user", "Nobody")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "No log entries found")
+	e.stdoutTTY = false
+
+	for _, c := range []struct {
+		args []string
+		want map[string]string
+	}{
+		{[]string{"--type", "delete"}, map[string]string{"letype": "delete"}},
+		{[]string{"--type", "delete/restore"}, map[string]string{"leaction": "delete/restore"}},
+		{[]string{"--user", "Jmnote", "--title", "User:Spammer", "-n", "2", "-L", "1"}, map[string]string{"leuser": "Jmnote", "letitle": "User:Spammer", "lenamespace": "2", "lelimit": "1"}},
+	} {
+		e.wiki.lists = nil
+		_, stderr, code := e.run("", append([]string{"log", "list", "--wiki", e.api}, c.args...)...)
+		require.Equal(t, 0, code, stderr)
+		for k, v := range c.want {
+			assert.Equal(t, v, e.wiki.lists[0].Get(k), c.args)
+		}
+		if c.want["leaction"] != "" {
+			assert.False(t, e.wiki.lists[0].Has("letype"), "an action is sent instead of the type")
+		}
+	}
+
+	out, stderr, code = e.run("", "log", "list", "--wiki", e.api, "--json", "logid,params,tags,actionhidden,userhidden,commenthidden,user")
+	require.Equal(t, 0, code, stderr)
+	assert.JSONEq(t, `[
+		{"logid":9,"params":{"target_ns":0,"target_title":"New","suppressredirect":false},"tags":[],"actionhidden":false,"userhidden":false,"commenthidden":false,"user":"Jmnote"},
+		{"logid":8,"params":{"duration":"1 year","flags":["nocreate"],"sitewide":true},"tags":[],"actionhidden":false,"userhidden":false,"commenthidden":false,"user":"Jmnote"},
+		{"logid":7,"params":null,"tags":[],"actionhidden":true,"userhidden":true,"commenthidden":true,"user":""}
+	]`, out)
+
+	_, stderr, code = e.run("", "log", "list", "--wiki", e.api, "--type", "delete", "--user", "Jane Doe", "--title", "Main Page", "--web")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, e.base+"/w/index.php?page=Main+Page&title=Special%3ALog&type=delete&user=Jane+Doe", e.browsed)
+	e.browsed = ""
+	_, stderr, code = e.run("", "log", "list", "--wiki", e.api, "--type", "delete/delete_redir2", "--web")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, stderr, "--web takes --type TYPE without an action")
+	assert.Empty(t, e.browsed, "an action is not widened to its type in the browser")
+	_, stderr, code = e.run("", "log", "list", "--wiki", e.api, "--web")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, e.base+"/w/index.php?title=Special%3ALog", e.browsed)
+
+	for _, args := range [][]string{
+		{"--type", "/restore"}, {"--type", "delete/"}, {"--type", "a/b/c"}, {"--type", "/"},
+		{"-L", "0"}, {"--web", "--json", "logid"}, {"--web", "-n", "0"}, {"extra"},
+	} {
+		_, _, code = e.run("", append([]string{"log", "list", "--wiki", e.api}, args...)...)
+		assert.Equal(t, 2, code, args)
+	}
 }

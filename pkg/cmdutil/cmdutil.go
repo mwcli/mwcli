@@ -83,6 +83,11 @@ func (t Target) PageURL(title string) string {
 	return t.site().PageURL(title)
 }
 
+// IndexURL returns the URL of index.php of the target with params.
+func (t Target) IndexURL(params url.Values) string {
+	return t.site().IndexURL(params)
+}
+
 // MainPageURL returns the URL of index.php with no title, which shows the
 // main page of the target.
 func (t Target) MainPageURL() string {

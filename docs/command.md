@@ -30,6 +30,8 @@ mw
 │   └── upload   [--wiki WIKI] [--name NAME] [-s SUMMARY] [--text WIKITEXT | --text-file FILE] [--ignore-warnings] PATH...
 ├── user
 │   └── contribs [--wiki WIKI] [-n ID] [-L N] [-w] [--json FIELDS [-q EXPR]] USER
+├── log
+│   └── list    [--wiki WIKI] [--type TYPE[/ACTION]] [--user USER] [--title TITLE] [-n ID] [-L N] [-w] [--json FIELDS [-q EXPR]]
 ├── browse      [--wiki WIKI] [-n] [TITLE]
 ├── api         [--wiki WIKI] [-X METHOD] [-f key=value] [-F key=@file] [--paginate [--slurp]] [--input FILE] [-q EXPR] [/PATH] [key=value ...]
 ├── completion  SHELL

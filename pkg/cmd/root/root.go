@@ -8,6 +8,7 @@ import (
 	authCmd "github.com/mwcli/mwcli/pkg/cmd/auth"
 	browseCmd "github.com/mwcli/mwcli/pkg/cmd/browse"
 	fileCmd "github.com/mwcli/mwcli/pkg/cmd/file"
+	logCmd "github.com/mwcli/mwcli/pkg/cmd/log"
 	pageCmd "github.com/mwcli/mwcli/pkg/cmd/page"
 	siteCmd "github.com/mwcli/mwcli/pkg/cmd/site"
 	userCmd "github.com/mwcli/mwcli/pkg/cmd/user"
@@ -43,6 +44,7 @@ func NewCmdRoot(f *cmdutil.Factory) *cobra.Command {
 	cmd.AddCommand(fileCmd.NewCmdFile(f))
 	cmd.AddCommand(siteCmd.NewCmdSite(f))
 	cmd.AddCommand(userCmd.NewCmdUser(f))
+	cmd.AddCommand(logCmd.NewCmdLog(f))
 	cmd.AddCommand(browseCmd.NewCmdBrowse(f))
 	cmd.AddCommand(apiCmd.NewCmdAPI(f))
 	cmd.AddCommand(versionCmd.NewCmdVersion(f))
