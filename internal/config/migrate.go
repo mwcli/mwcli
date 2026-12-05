@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 
 	"gopkg.in/yaml.v3"
 )
@@ -32,7 +33,7 @@ func fileVersion(b []byte) (int, error) {
 		switch key.Value {
 		case "version":
 			var v int
-			if err := value.Decode(&v); err != nil || v < 1 {
+			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&v) != nil || v < 1 {
 				return 0, fmt.Errorf("invalid version %q", value.Value)
 			}
 			return v, nil
@@ -99,9 +100,12 @@ func (c *Config) migrate(b []byte, locked bool) ([]byte, error) {
 	return migrated, nil
 }
 
-// migrateV1 converts version 1 contents to the current format. Farms keep
-// the order of the file, then farms that only had logins follow. Credential
-// references stay, so accounts in the system keyring keep working.
+// migrateV1 converts version 1 contents to the current format. Version 1
+// looked up an API in the farms sorted by name, and version 2 looks in the
+// order listed, so the farms are sorted by name to keep which farm, and so
+// which account, a request uses. Credential references stay, so accounts in
+// the system keyring keep working. The result is checked as LoadDir checks it,
+// so a file that would not load is not written.
 func migrateV1(b []byte) ([]byte, error) {
 	var old struct {
 		Context string    `yaml:"context"`
@@ -145,12 +149,24 @@ func migrateV1(b []byte) ([]byte, error) {
 	}); err != nil {
 		return nil, err
 	}
+	sort.SliceStable(c.Farms, func(i, j int) bool { return c.Farms[i].Name < c.Farms[j].Name })
 	for _, f := range c.Farms {
 		if len(f.Users) > 0 && f.User == f.Users[0].Username {
 			f.User = ""
 		}
 	}
-	return encodeConfig(c)
+	b, err := encodeConfig(c)
+	if err != nil {
+		return nil, err
+	}
+	var check Config
+	if err := yaml.Unmarshal(b, &check); err != nil {
+		return nil, err
+	}
+	if _, err := cleanFarms(check.Farms); err != nil {
+		return nil, fmt.Errorf("%w; fix it in the file and run mw again", err)
+	}
+	return b, nil
 }
 
 // eachEntry calls fn for each key of mapping node n in order. An empty or

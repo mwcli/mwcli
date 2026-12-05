@@ -1,6 +1,8 @@
 package sites
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/mwcli/mwcli/internal/config"
@@ -132,4 +134,32 @@ func TestFarmDefaultSiteSelection(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "fr.wikipedia.org", r.Name)
 	assert.Equal(t, "https://fr.wikipedia.org/w/api.php", r.Site.API)
+}
+
+func TestForAPIKeepsVersion1FarmAfterMigration(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yml"), []byte(`farms:
+  zeta:
+    - host: wiki.example.org
+  alpha:
+    - host: wiki.example.org
+      aliases: [alpha-wiki]
+logins:
+  zeta:
+    users:
+      Zed:
+        auth: session
+  alpha:
+    users:
+      Al:
+        auth: session
+`), 0o600))
+	cfg, err := config.LoadDir(dir)
+	require.NoError(t, err)
+	r, err := ForAPI(cfg, "https://wiki.example.org/w/api.php")
+	require.NoError(t, err)
+	assert.Equal(t, "alpha", r.LoginKey, "version 1 took the first farm by name")
+	user, _, ok := cfg.ActiveAccount(r.LoginKey)
+	require.True(t, ok)
+	assert.Equal(t, "Al", user)
 }

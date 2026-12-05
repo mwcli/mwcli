@@ -313,9 +313,26 @@ func loadDir(dir string, locked bool) (*Config, error) {
 	for ref := range credentialRefs(c) {
 		c.keyring[ref] = ""
 	}
-	cleanedFarms := make([]*Farm, 0, len(c.Farms))
-	seenFarms := make(map[string]bool, len(c.Farms))
+	farms, err := cleanFarms(c.Farms)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", c.Path(), err)
+	}
+	c.Farms = farms
+	if err := c.loadCredentials(); err != nil {
+		return nil, err
+	}
 	for _, farm := range c.Farms {
+		farm.mergeDuplicateUsers()
+	}
+	return c, nil
+}
+
+// cleanFarms drops empty farms and accounts, normalizes user names and checks
+// farm names.
+func cleanFarms(farms []*Farm) ([]*Farm, error) {
+	cleanedFarms := make([]*Farm, 0, len(farms))
+	seenFarms := make(map[string]bool, len(farms))
+	for _, farm := range farms {
 		if farm == nil {
 			continue
 		}
@@ -340,14 +357,14 @@ func loadDir(dir string, locked bool) (*Config, error) {
 			if len(farm.Sites) == 0 && len(farm.Users) == 0 && farm.Site == "" {
 				continue
 			}
-			return nil, fmt.Errorf("parse %s: farm entry is missing name", c.Path())
+			return nil, errors.New("farm entry is missing name")
 		}
 		if !ValidSiteName(farm.Name) {
-			return nil, fmt.Errorf("parse %s: invalid farm name %q", c.Path(), farm.Name)
+			return nil, fmt.Errorf("invalid farm name %q", farm.Name)
 		}
 		key := strings.ToLower(farm.Name)
 		if seenFarms[key] {
-			return nil, fmt.Errorf("parse %s: duplicate farm %q", c.Path(), farm.Name)
+			return nil, fmt.Errorf("duplicate farm %q", farm.Name)
 		}
 		seenFarms[key] = true
 		if len(farm.Sites) == 0 && len(farm.Users) == 0 && farm.Site == "" {
@@ -355,14 +372,7 @@ func loadDir(dir string, locked bool) (*Config, error) {
 		}
 		cleanedFarms = append(cleanedFarms, farm)
 	}
-	c.Farms = cleanedFarms
-	if err := c.loadCredentials(); err != nil {
-		return nil, err
-	}
-	for _, farm := range c.Farms {
-		farm.mergeDuplicateUsers()
-	}
-	return c, nil
+	return cleanedFarms, nil
 }
 
 // mergeDuplicateUsers keeps one account per user name, after credentials are

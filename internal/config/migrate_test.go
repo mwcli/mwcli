@@ -49,9 +49,9 @@ func TestLoadMigratesVersion1(t *testing.T) {
 	assert.Equal(t, Version, c.Version)
 	assert.Equal(t, "docs", c.Context)
 	require.Len(t, c.Farms, 3)
-	assert.Equal(t, []string{"docs", "acme", "wiki.example.net"}, []string{c.Farms[0].Name, c.Farms[1].Name, c.Farms[2].Name})
-	assert.Equal(t, []FarmSite{{Host: "wiki.example.org", Aliases: []string{"handbook"}}}, c.Farms[0].Sites)
-	assert.Equal(t, "https://{host}/w/api.php", c.Farms[1].Sites[0].API)
+	assert.Equal(t, []string{"acme", "docs", "wiki.example.net"}, []string{c.Farms[0].Name, c.Farms[1].Name, c.Farms[2].Name}, "sorted by name, as version 1 looked them up")
+	assert.Equal(t, "https://{host}/w/api.php", c.Farms[0].Sites[0].API)
+	assert.Equal(t, []FarmSite{{Host: "wiki.example.org", Aliases: []string{"handbook"}}}, c.Farms[1].Sites)
 
 	user, a, ok := c.ActiveAccount("docs")
 	require.True(t, ok)
@@ -117,7 +117,23 @@ func TestLoadRejectsNewerOrInvalidVersion(t *testing.T) {
 	_, err := LoadDir(dir)
 	assert.ErrorContains(t, err, "newer than this mw supports")
 
-	require.NoError(t, os.WriteFile(path, []byte("version: two\n"), 0o600))
-	_, err = LoadDir(dir)
-	assert.ErrorContains(t, err, "invalid version")
+	for _, v := range []string{"two", "'2'", "1.9", "2.9", "0", "[2]"} {
+		require.NoError(t, os.WriteFile(path, []byte("version: "+v+"\n"), 0o600))
+		_, err = LoadDir(dir)
+		assert.ErrorContains(t, err, "invalid version", v)
+		assert.NoFileExists(t, path+".v1.bak", v)
+	}
+}
+
+func TestMigrationThatWouldNotLoadLeavesTheFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	old := "farms:\n  bad farm:\n    - host: wiki.example.org\n"
+	require.NoError(t, os.WriteFile(path, []byte(old), 0o600))
+	_, err := LoadDir(dir)
+	assert.ErrorContains(t, err, `invalid farm name "bad farm"`)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, old, string(data))
+	assert.NoFileExists(t, path+".v1.bak")
 }
