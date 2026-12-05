@@ -32,7 +32,9 @@ mw
 │   └── upload   [--wiki WIKI] [--name NAME] [-s SUMMARY] [--text WIKITEXT | --text-file FILE] [--ignore-warnings] PATH...
 ├── user
 │   ├── contribs [--wiki WIKI] [-n ID] [-L N] [-w] [--json FIELDS [-q EXPR]] USER
-│   └── view     [--wiki WIKI] [-w] [--json FIELDS [-q EXPR]] USER
+│   ├── view     [--wiki WIKI] [-w] [--json FIELDS [-q EXPR]] USER
+│   ├── block    [--wiki WIKI] [--expiry WHEN] [--reason TEXT] [--no-create] [--autoblock] [--no-email] [--allow-talk] [--reblock] [--yes] USER
+│   └── unblock  [--wiki WIKI] [--reason TEXT] USER
 ├── log
 │   └── list    [--wiki WIKI] [--type TYPE[/ACTION]] [--user USER] [--title TITLE] [-n ID] [-L N] [-w] [--json FIELDS [-q EXPR]]
 ├── browse      [--wiki WIKI] [-n] [TITLE]
