@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,9 +25,9 @@ func TestLoginLogoutSwitchSave(t *testing.T) {
 	dir := t.TempDir()
 	c, err := LoadDir(dir)
 	require.NoError(t, err)
-	assert.Empty(t, c.Logins)
+	assert.Empty(t, c.LoginNames())
 
-	c.Farms["zeta"] = []FarmSite{{Host: "wiki.example.org", API: "https://wiki.example.org/api.php", Aliases: []string{"z"}}}
+	c.Farms["zeta"] = &Farm{Sites: []FarmSite{{Host: "wiki.example.org", API: "https://wiki.example.org/api.php", Aliases: []string{"z"}}}}
 	c.Login("zeta", "Alice", &Account{Auth: AuthOAuth2, OAuthToken: "t1"})
 	c.Login("zeta", "Bob", &Account{Auth: AuthSession, Cookies: map[string]string{"s": "v"}})
 	c.Login("wiki.example.com", "Carol", &Account{Auth: AuthBotPassword, BotName: "Carol@b", BotPassword: "p"})
@@ -38,18 +39,25 @@ func TestLoginLogoutSwitchSave(t *testing.T) {
 		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	}
 
+	raw, err := os.ReadFile(c.Path())
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "user: Bob", "non-first active user is written")
+	assert.NotContains(t, string(raw), "user: Carol", "first user is implicit when omitted")
+
 	c, err = LoadDir(dir)
 	require.NoError(t, err)
 	assert.Equal(t, "zeta", c.Context, "the first login sets the default; later ones keep it")
 	assert.Equal(t, []string{"wiki.example.com", "zeta"}, c.LoginNames())
-	assert.Equal(t, []string{"z"}, c.Farms["zeta"][0].Aliases)
+	assert.Equal(t, []string{"z"}, c.Farms["zeta"].Sites[0].Aliases)
 	user, a, ok := c.ActiveAccount("zeta")
 	require.True(t, ok)
 	assert.Equal(t, "Bob", user)
 	assert.Equal(t, map[string]string{"s": "v"}, a.Cookies)
-	assert.Equal(t, []string{"Bob", "Alice"}, c.Logins["zeta"].UserNames())
+	assert.Equal(t, []string{"Bob", "Alice"}, c.Farms["zeta"].UserNames())
 
+	// Users list order is preserved across saves (users[0] stays Alice).
 	require.NoError(t, c.Switch("zeta", "Alice"))
+	assert.Empty(t, c.Farms["zeta"].User, "switching to first user clears explicit user")
 	_, a, _ = c.ActiveAccount("zeta")
 	assert.Equal(t, "t1", a.OAuthToken)
 	assert.Error(t, c.Switch("zeta", "Nobody"))
@@ -60,7 +68,13 @@ func TestLoginLogoutSwitchSave(t *testing.T) {
 	next, err = c.Logout("zeta", "Bob")
 	require.NoError(t, err)
 	assert.Empty(t, next)
-	assert.NotContains(t, c.Logins, "zeta")
+	assert.False(t, c.HasLogin("zeta"))
+	require.Contains(t, c.Farms, "zeta", "sites remain after logging out")
+	assert.Len(t, c.Farms["zeta"].Sites, 1)
+
+	_, err = c.Logout("wiki.example.com", "Carol")
+	require.NoError(t, err)
+	assert.NotContains(t, c.Farms, "wiki.example.com", "login-only farm is removed when empty")
 	_, err = c.Logout("zeta", "Bob")
 	assert.Error(t, err)
 }
@@ -127,7 +141,7 @@ func TestInsecureStorageKeepsCredentialsInConfig(t *testing.T) {
 func TestLegacyPlaintextCredentialsStayInConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, configFile)
-	require.NoError(t, os.WriteFile(path, []byte("logins:\n  wiki.example.org:\n    user: Jane Doe\n    users:\n      - username: Jane Doe\n        auth: oauth2\n        oauth_token: legacy-token\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("farms:\n  wiki.example.org:\n    users:\n      - username: Jane Doe\n        auth: oauth2\n        oauth_token: legacy-token\n"), 0o600))
 
 	c, err := LoadDir(dir)
 	require.NoError(t, err)
@@ -142,24 +156,27 @@ func TestLegacyPlaintextCredentialsStayInConfig(t *testing.T) {
 	assert.Contains(t, string(data), "legacy-token")
 	assert.Contains(t, string(data), "insecure_storage: true")
 	assert.NotContains(t, string(data), "credential_ref")
+	assert.NotContains(t, string(data), "user: Jane Doe", "first user is implicit default")
 }
 
-func TestLoadDirHandlesNilLoginsAndAccounts(t *testing.T) {
+func TestLoadDirHandlesNilFarmsAndAccounts(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, configFile)
-	require.NoError(t, os.WriteFile(path, []byte("logins:\n  empty.example.org:\n  wiki.example.org:\n    user: Alice\n    users:\n      -\n      - auth: oauth2\n  partial.example.org:\n    user: Alice\n    users:\n      -\n      - auth: oauth2\n      - username: Jane Doe\n        auth: oauth2\n        oauth_token: old-tok\n      - username: Jane Doe\n        auth: oauth2\n        oauth_token: new-tok\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("farms:\n  empty.example.org:\n  wikimedia:\n    site: ko.wikipedia.org\n  wiki.example.org:\n    user: Alice\n    users:\n      -\n      - auth: oauth2\n  partial.example.org:\n    user: Alice\n    users:\n      -\n      - auth: oauth2\n      - username: Jane Doe\n        auth: oauth2\n        oauth_token: old-tok\n      - username: Bob\n        auth: oauth2\n        oauth_token: bob-tok\n      - username: Jane Doe\n        auth: oauth2\n        oauth_token: new-tok\n"), 0o600))
 
 	c, err := LoadDir(dir)
 	require.NoError(t, err)
-	assert.NotContains(t, c.Logins, "empty.example.org")
-	assert.NotContains(t, c.Logins, "wiki.example.org")
+	assert.NotContains(t, c.Farms, "empty.example.org")
+	assert.NotContains(t, c.Farms, "wiki.example.org")
+	require.Contains(t, c.Farms, "wikimedia", "farm with explicit default site override stays")
+	assert.Equal(t, "ko.wikipedia.org", c.Farms["wikimedia"].Site)
 	user, account, ok := c.ActiveAccount("wiki.example.org")
 	assert.False(t, ok)
 	assert.Empty(t, user)
 	assert.Nil(t, account)
 
-	require.Contains(t, c.Logins, "partial.example.org")
-	assert.Equal(t, []string{"Jane Doe"}, c.Logins["partial.example.org"].UserNames())
+	require.Contains(t, c.Farms, "partial.example.org")
+	assert.Equal(t, []string{"Jane Doe", "Bob"}, c.Farms["partial.example.org"].UserNames())
 	user, account, ok = c.ActiveAccount("partial.example.org")
 	require.True(t, ok)
 	assert.Equal(t, "Jane Doe", user)
@@ -170,14 +187,17 @@ func TestLoadDirHandlesNilLoginsAndAccounts(t *testing.T) {
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Contains(t, string(data), "logins:\n  partial.example.org:\n    user: Jane Doe\n    users:\n      - username: Jane Doe\n")
+	assert.Contains(t, string(data), "  partial.example.org:\n    users:\n      - username: Jane Doe\n")
+	// Order of users is preserved (Jane Doe stays before Bob, not sorted).
+	assert.Less(t, strings.Index(string(data), "username: Jane Doe"), strings.Index(string(data), "username: Bob"))
 
 	reloaded, err := LoadDir(dir)
 	require.NoError(t, err)
-	assert.NotContains(t, reloaded.Logins, "empty.example.org")
-	assert.NotContains(t, reloaded.Logins, "wiki.example.org")
-	require.Contains(t, reloaded.Logins, "partial.example.org")
-	assert.Equal(t, []string{"Jane Doe"}, reloaded.Logins["partial.example.org"].UserNames())
+	assert.NotContains(t, reloaded.Farms, "empty.example.org")
+	assert.NotContains(t, reloaded.Farms, "wiki.example.org")
+	require.Contains(t, reloaded.Farms, "wikimedia")
+	require.Contains(t, reloaded.Farms, "partial.example.org")
+	assert.Equal(t, []string{"Jane Doe", "Bob"}, reloaded.Farms["partial.example.org"].UserNames())
 	user, account, ok = reloaded.ActiveAccount("partial.example.org")
 	require.True(t, ok)
 	assert.Equal(t, "Jane Doe", user)
@@ -187,7 +207,7 @@ func TestLoadDirHandlesNilLoginsAndAccounts(t *testing.T) {
 
 func TestActiveAccountPreservesMissingUserName(t *testing.T) {
 	c := &Config{
-		Logins: map[string]*Login{
+		Farms: map[string]*Farm{
 			"missing.example.org": {
 				User:  "Alice",
 				Users: []*Account{},

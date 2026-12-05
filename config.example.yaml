@@ -2,5 +2,6 @@
 # Add a wiki endpoint and log in. The first login sets context automatically.
 farms:
   example:
-    - host: wiki.example.org
+    sites:
+      - host: wiki.example.org
 # Run `mw auth login --wiki wiki.example.org` to log in.

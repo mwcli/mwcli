@@ -52,14 +52,10 @@ type patternEntry struct {
 // ones, each in name order, which is the order they are tried in.
 func patterns(cfg *config.Config) []patternEntry {
 	var out []patternEntry
-	add := func(farms map[string][]config.FarmSite, kind Kind) {
-		names := make([]string, 0, len(farms))
-		for n := range farms {
-			names = append(names, n)
-		}
-		sort.Strings(names)
+	add := func(farms map[string]*config.Farm, kind Kind) {
+		names := sortedFarmNames(farms)
 		for _, n := range names {
-			for _, w := range farms[n] {
+			for _, w := range farms[n].Sites {
 				if IsPattern(w.Host) && CheckPattern(w.Host) == nil {
 					out = append(out, patternEntry{farm: n, entry: w, kind: kind})
 				}
@@ -109,7 +105,7 @@ func checkPatterns(cfg *config.Config) error {
 		return nil
 	}
 	for _, farm := range sortedFarmNames(cfg.Farms) {
-		for _, w := range cfg.Farms[farm] {
+		for _, w := range cfg.Farms[farm].Sites {
 			if strings.Contains(w.Host, "*") {
 				if err := CheckPattern(w.Host); err != nil {
 					return fmt.Errorf("farm %s in %s: %w", farm, cfg.Path(), err)

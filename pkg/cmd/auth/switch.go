@@ -25,7 +25,7 @@ func newCmdSwitch(f *cmdutil.Factory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			h := cfg.Logins[host]
+			h := cfg.Farms[host]
 			if user == "" {
 				names := h.UserNames()
 				switch {

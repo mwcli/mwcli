@@ -93,7 +93,7 @@ func newCmdAdd(f *cmdutil.Factory) *cobra.Command {
 			} else if existingName, ok := configuredFarmName(cfg, farmName); ok {
 				farmName = existingName
 				endpointExists := false
-				for _, previous := range cfg.Farms[farmName] {
+				for _, previous := range cfg.Farms[farmName].Sites {
 					if farmAPI(previous) == s.API {
 						endpointExists = true
 						break
@@ -103,35 +103,34 @@ func newCmdAdd(f *cmdutil.Factory) *cobra.Command {
 					return cmdutil.FlagErrorf("farm %q already exists; use --farm %q to explicitly share its login, or choose a different name", farmName, farmName)
 				}
 			}
-			for otherFarm, wikis := range cfg.Farms {
-				if strings.EqualFold(otherFarm, farmName) {
+			for otherFarm, f := range cfg.Farms {
+				if f == nil || strings.EqualFold(otherFarm, farmName) {
 					continue
 				}
-				for _, wiki := range wikis {
+				for _, wiki := range f.Sites {
 					if farmAPI(wiki) == s.API {
 						return cmdutil.FlagErrorf("API %s is already registered in farm %q", s.API, otherFarm)
 					}
 				}
 			}
 			s.Aliases = sortedUnique(aliases)
-			farm := cfg.Farms[farmName]
+			f := cfg.Farms[farmName]
+			if f == nil {
+				f = &config.Farm{}
+				cfg.Farms[farmName] = f
+			}
 			replaced := false
 			entry := config.FarmSite{Host: hostOf(s.API), API: s.API, Aliases: s.Aliases, Server: s.Server, Script: s.Script, ArticlePath: s.ArticlePath}
-			for i, previous := range farm {
-				oldAPI := previous.API
-				if oldAPI == "" {
-					oldAPI = config.DefaultAPI(previous.Host)
-				}
-				if oldAPI == s.API {
-					farm[i] = entry
+			for i, previous := range f.Sites {
+				if farmAPI(previous) == s.API {
+					f.Sites[i] = entry
 					replaced = true
 					break
 				}
 			}
 			if !replaced {
-				farm = append(farm, entry)
+				f.Sites = append(f.Sites, entry)
 			}
-			cfg.Farms[farmName] = farm
 			if err := cfg.Save(); err != nil {
 				return err
 			}
@@ -286,17 +285,26 @@ func newCmdRemove(f *cmdutil.Factory) *cobra.Command {
 					defaultPointsToRemoved = current.Site.API == removedSite.API
 				}
 			}
-			wikis := cfg.Farms[farm]
-			wikis = append(wikis[:index], wikis[index+1:]...)
-			if len(wikis) == 0 {
-				delete(cfg.Farms, farm)
-			} else {
-				cfg.Farms[farm] = wikis
-			}
+			f := cfg.Farms[farm]
+			wikis := append(f.Sites[:index], f.Sites[index+1:]...)
 			hadLogin := false
 			if len(wikis) == 0 {
-				_, hadLogin = cfg.Logins[farm]
-				delete(cfg.Logins, farm)
+				hadLogin = f.HasLogin()
+				delete(cfg.Farms, farm)
+			} else {
+				f.Sites = wikis
+				if f.Site != "" && siteMatchesName(removedSite, f.Site) {
+					stillMatches := false
+					for _, w := range f.Sites {
+						if siteMatchesName(w, f.Site) {
+							stillMatches = true
+							break
+						}
+					}
+					if !stillMatches {
+						f.Site = ""
+					}
+				}
 			}
 			if defaultPointsToRemoved {
 				cfg.Context = ""
@@ -374,7 +382,11 @@ func listedSites(cfg *config.Config, builtin bool) []listedSite {
 		return entries
 	}
 	var entries []listedSite
-	for farm, wikis := range cfg.Farms {
+	for farm, f := range cfg.Farms {
+		if f == nil {
+			continue
+		}
+		wikis := f.Sites
 		for _, wiki := range wikis {
 			api := farmAPI(wiki)
 			if sites.IsPattern(wiki.Host) {
@@ -402,7 +414,11 @@ func findFarmSite(cfg *config.Config, name string) (string, int, config.FarmSite
 		wiki config.FarmSite
 	}
 	apiName := strings.Contains(name, "://")
-	for farm, wikis := range cfg.Farms {
+	for farm, f := range cfg.Farms {
+		if f == nil {
+			continue
+		}
+		wikis := f.Sites
 		for i, wiki := range wikis {
 			endpoint := farmAPI(wiki)
 			matched := apiName && name == endpoint
@@ -474,9 +490,21 @@ func displayName(cfg *config.Config, farm string, wikis []config.FarmSite, wiki 
 	return api
 }
 
+func siteMatchesName(w config.FarmSite, name string) bool {
+	if strings.EqualFold(w.Host, name) || farmAPI(w) == name {
+		return true
+	}
+	for _, alias := range w.Aliases {
+		if strings.EqualFold(alias, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func configuredFarmName(cfg *config.Config, name string) (string, bool) {
-	for farm := range cfg.Farms {
-		if strings.EqualFold(farm, name) {
+	for farm, f := range cfg.Farms {
+		if f != nil && len(f.Sites) > 0 && strings.EqualFold(farm, name) {
 			return farm, true
 		}
 	}

@@ -78,9 +78,10 @@ func statusRun(ctx context.Context, f *cmdutil.Factory, opts *statusOptions) err
 		envToken = true
 	}
 	for _, site := range cfg.LoginNames() {
-		l := cfg.Logins[site]
+		l := cfg.Farms[site]
+		activeUser := l.ActiveUser()
 		for _, user := range l.UserNames() {
-			active := user == l.User
+			active := user == activeUser
 			if envToken && byHost[site] != nil {
 				active = false
 			}

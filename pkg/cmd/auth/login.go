@@ -159,7 +159,12 @@ func loginRun(ctx context.Context, f *cmdutil.Factory, opts *loginOptions) error
 		if err != nil {
 			return err
 		}
-		cfg.Farms[t.Name] = []config.FarmSite{{Host: hostFromAPI(site.API), API: site.API, Aliases: site.Aliases, Server: site.Server, Script: site.Script, ArticlePath: site.ArticlePath}}
+		f := cfg.Farms[t.Name]
+		if f == nil {
+			f = &config.Farm{}
+			cfg.Farms[t.Name] = f
+		}
+		f.Sites = []config.FarmSite{{Host: hostFromAPI(site.API), API: site.API, Aliases: site.Aliases, Server: site.Server, Script: site.Script, ArticlePath: site.ArticlePath}}
 		t = cmdutil.Target{Name: t.Name, LoginKey: t.Name, API: site.API, Site: site, Kind: sites.Added}
 		// The site is saved with the login, so it is reported only then.
 		added = fmt.Sprintf("%s Added site %s (%s)\n", io.SuccessIcon(), t.Name, site.API)

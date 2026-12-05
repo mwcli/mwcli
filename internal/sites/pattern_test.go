@@ -59,9 +59,9 @@ func TestBuiltinPatterns(t *testing.T) {
 }
 
 func TestUserPatterns(t *testing.T) {
-	cfg := &config.Config{Dir: t.TempDir(), Farms: map[string][]config.FarmSite{
-		"acme":   {{Host: "wiki.acme.example", Aliases: []string{"acme"}}, {Host: "*.acme.example", API: "https://{host}/api.php"}},
-		"mywiki": {{Host: "*.wikipedia.org", API: "https://{host}/w/api.php"}},
+	cfg := &config.Config{Dir: t.TempDir(), Farms: map[string]*config.Farm{
+		"acme":   {Sites: []config.FarmSite{{Host: "wiki.acme.example", Aliases: []string{"acme"}}, {Host: "*.acme.example", API: "https://{host}/api.php"}}},
+		"mywiki": {Sites: []config.FarmSite{{Host: "*.wikipedia.org", API: "https://{host}/w/api.php"}}},
 	}}
 	r, err := Lookup(cfg, "docs.acme.example")
 	require.NoError(t, err)
@@ -80,7 +80,7 @@ func TestUserPatterns(t *testing.T) {
 	assert.Equal(t, "mywiki", r.LoginKey)
 
 	// By API URL, the pattern whose API it is wins, though another comes first.
-	cfg.Farms["mywiki"] = []config.FarmSite{{Host: "*.wikipedia.org", API: "https://{host}/api.php"}}
+	cfg.Farms["mywiki"] = &config.Farm{Sites: []config.FarmSite{{Host: "*.wikipedia.org", API: "https://{host}/api.php"}}}
 	r, err = ForAPI(cfg, "https://de.wikipedia.org/w/api.php")
 	require.NoError(t, err)
 	assert.Equal(t, "wikimedia", r.LoginKey)
@@ -89,7 +89,7 @@ func TestUserPatterns(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "mywiki", r.LoginKey)
 
-	cfg.Farms["wide"] = []config.FarmSite{{Host: "*.example"}}
+	cfg.Farms["wide"] = &config.Farm{Sites: []config.FarmSite{{Host: "*.example"}}}
 	_, err = Lookup(cfg, "x.example")
 	assert.ErrorContains(t, err, `farm wide in `)
 	assert.ErrorContains(t, err, `host pattern "*.example"`)

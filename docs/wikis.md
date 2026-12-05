@@ -83,8 +83,9 @@ The built-in `wikimedia` farm has patterns for the language editions of Wikipedi
 ```yaml
 farms:
   acme:
-    - host: wiki.acme.example
-      aliases: [acme]
-    - host: "*.acme.example"
-      api: https://{host}/api.php
+    sites:
+      - host: wiki.acme.example
+        aliases: [acme]
+      - host: "*.acme.example"
+        api: https://{host}/api.php
 ```
