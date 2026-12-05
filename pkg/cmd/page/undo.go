@@ -29,7 +29,8 @@ func newCmdUndo(f *cmdutil.Factory) *cobra.Command {
 
 			--dry-run prints the changes the undo takes out as a diff and saves nothing.
 			When the revision is the latest of its page, that is exactly what saving
-			would change.
+			would change. It needs the text of the revision, so it refuses one whose
+			text is hidden, which can still be undone.
 
 			To revert several edits in a row by one user, use mw page rollback.
 		`),

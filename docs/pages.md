@@ -164,7 +164,7 @@ mw page delete 'Sandbox/New' --reason 'Test done' --yes
 
 ## Undoing edits
 
-`mw page undo REV` saves a new revision that takes out the changes of one revision and keeps the edits made after it. When a later edit changed the same lines, the wiki refuses and nothing is saved. It reads only the page of the revision, so a revision whose text is hidden can be undone too. `--dry-run` prints the changes the undo takes out as a diff, in the format of `mw page diff`; when the revision is the latest of its page, that is exactly what saving would change, and otherwise mw warns that there are later revisions.
+`mw page undo REV` saves a new revision that takes out the changes of one revision and keeps the edits made after it. When a later edit changed the same lines, the wiki refuses and nothing is saved. It reads only the page of the revision, so a revision whose text is hidden can be undone too, though not previewed with `--dry-run`, which needs the text. `--dry-run` prints the changes the undo takes out as a diff, in the format of `mw page diff`; when the revision is the latest of its page, that is exactly what saving would change, and otherwise mw warns that there are later revisions.
 
 `mw page rollback TITLE USER` reverts every edit the user made to the page since the last revision by someone else, in one revision. The latest revision must be by that user, and a page whose every revision is by them is refused; delete it instead. `--bot` marks the rollback and the reverted edits as bot edits, which needs the right to mark bot edits.
 
