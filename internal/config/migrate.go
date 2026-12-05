@@ -122,6 +122,8 @@ func (c *Config) migrate(b []byte, locked bool) ([]byte, error) {
 // which account, a request uses. Users are sorted by name too, as version 1
 // kept them in a map. Farms and logins are matched by exact name, as in
 // version 1; names that differ only in case are refused by the check below.
+// A login with two users that are one name now, such as Jane Doe and
+// Jane_Doe, is refused rather than keeping the credentials of one of them.
 // A login whose user names none of its accounts, which version 1 left
 // without an active account, is refused instead of making its first account
 // active. Credential references stay, so accounts in the system keyring keep working.
@@ -164,6 +166,19 @@ func migrateV1(b []byte) ([]byte, error) {
 				users = append(users, user)
 			}
 			sort.Strings(users)
+			seen := make(map[string]string, len(users))
+			for _, user := range users {
+				if login.Users[user] == nil {
+					continue
+				}
+				// Version 1 kept Jane Doe and Jane_Doe apart; version 2 merges
+				// them into one account and keeps the credentials of one.
+				key := NormalizeUsername(user)
+				if other, ok := seen[key]; ok {
+					return nil, fmt.Errorf("login %q has users %q and %q, which are now one account; remove the one it should not keep and run mw again", name, other, user)
+				}
+				seen[key] = user
+			}
 			for _, user := range users {
 				if a := login.Users[user]; a != nil {
 					a.Username = user

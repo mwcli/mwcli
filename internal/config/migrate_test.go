@@ -255,3 +255,26 @@ func TestMigrationRefusesLoginWithoutActiveAccount(t *testing.T) {
 	_, err := LoadDir(dir)
 	assert.NoError(t, err, "a login with no accounts needs no active one")
 }
+
+func TestMigrationRefusesUsersThatAreOneName(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	old := `logins:
+  docs:
+    user: Jane Doe
+    users:
+      Jane Doe:
+        auth: oauth2
+        oauth_token: spaces
+      Jane_Doe:
+        auth: oauth2
+        oauth_token: underscores
+`
+	require.NoError(t, os.WriteFile(path, []byte(old), 0o600))
+	_, err := LoadDir(dir)
+	assert.ErrorContains(t, err, `login "docs" has users "Jane Doe" and "Jane_Doe", which are now one account`)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, old, string(data))
+	assert.NoFileExists(t, path+".v1.bak")
+}
