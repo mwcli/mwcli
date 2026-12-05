@@ -39,6 +39,7 @@ func newCmdToken(f *cmdutil.Factory) *cobra.Command {
 			if a == nil {
 				return fmt.Errorf("not logged in to %s account %s", site, user)
 			}
+			user = a.Username
 			switch a.Auth {
 			case config.AuthOAuth2:
 			case config.AuthOAuth1:

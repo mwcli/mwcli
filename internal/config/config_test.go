@@ -297,3 +297,44 @@ func TestEnsureFarmCaseInsensitive(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, reloaded.HasLogin("Docs"))
 }
+
+func TestUsernameUnderscoresMatchSpaces(t *testing.T) {
+	assert.Equal(t, "Jane Doe", NormalizeUsername(" Jane__Doe "))
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte("farms:\n  - name: wiki\n    user: Jane_Doe\n    users:\n      - username: Bob\n        auth: oauth2\n        oauth_token: bob\n      - username: Jane_Doe\n        auth: oauth2\n        oauth_token: old\n      - username: Jane Doe\n        auth: oauth2\n        oauth_token: new\n"), 0o600))
+
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	f := c.Farm("wiki")
+	require.Len(t, f.Users, 2, "Jane_Doe and Jane Doe are one account")
+	assert.Equal(t, "Jane Doe", f.Users[1].Username)
+	assert.Equal(t, "new", f.Users[1].OAuthToken)
+	assert.Equal(t, "Jane Doe", f.User)
+	user, a, ok := c.ActiveAccount("wiki")
+	require.True(t, ok)
+	assert.Equal(t, "Jane Doe", user)
+	assert.Equal(t, "new", a.OAuthToken)
+	assert.Same(t, a, f.Account("Jane_Doe"))
+
+	require.NoError(t, c.Switch("wiki", "Bob"))
+	require.NoError(t, c.Switch("wiki", "Jane_Doe"))
+	assert.Equal(t, "Jane Doe", f.User)
+
+	c.Login("wiki", "Jane_Doe", &Account{Auth: AuthOAuth2, OAuthToken: "newer"})
+	require.Len(t, f.Users, 2)
+	assert.Equal(t, "Jane Doe", f.Users[1].Username)
+	assert.Equal(t, "newer", f.Users[1].OAuthToken)
+
+	require.NoError(t, c.Save())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "Jane_Doe")
+	assert.Contains(t, string(data), "user: Jane Doe")
+
+	next, err := c.Logout("wiki", "Jane_Doe")
+	require.NoError(t, err)
+	assert.Equal(t, "Bob", next)
+	assert.Nil(t, f.Account("Jane Doe"))
+}

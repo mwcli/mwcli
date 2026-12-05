@@ -153,12 +153,19 @@ type Farm struct {
 	Users []*Account `yaml:"users,omitempty"`
 }
 
+// NormalizeUsername returns the stored form of a MediaWiki user name: an
+// underscore is a space, and runs of spaces become one, as on the wiki.
+func NormalizeUsername(user string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(user, "_", " ")), " ")
+}
+
 func (f *Farm) accountIndex(user string) int {
+	user = NormalizeUsername(user)
 	if f == nil || user == "" {
 		return -1
 	}
 	for i, a := range f.Users {
-		if a != nil && a.Username == user {
+		if a != nil && NormalizeUsername(a.Username) == user {
 			return i
 		}
 	}
@@ -183,6 +190,9 @@ func (f *Farm) ActiveUser() string {
 		return ""
 	}
 	if f.User != "" {
+		if a := f.Account(f.User); a != nil {
+			return a.Username
+		}
 		return f.User
 	}
 	for _, a := range f.Users {
@@ -286,7 +296,11 @@ func LoadDir(dir string) (*Config, error) {
 		cleaned := make([]*Account, 0, len(farm.Users))
 		seen := make(map[string]int, len(farm.Users))
 		for _, account := range farm.Users {
-			if account == nil || account.Username == "" {
+			if account == nil {
+				continue
+			}
+			account.Username = NormalizeUsername(account.Username)
+			if account.Username == "" {
 				continue
 			}
 			// Preserve credentials from older plaintext config files. A later save
@@ -304,7 +318,9 @@ func LoadDir(dir string) (*Config, error) {
 		farm.Users = cleaned
 		if len(farm.Users) == 0 {
 			farm.User = ""
-		} else if farm.User != "" && farm.Account(farm.User) == nil {
+		} else if a := farm.Account(farm.User); a != nil {
+			farm.User = a.Username
+		} else {
 			farm.User = ""
 		}
 		if farm.Name == "" {
@@ -601,6 +617,10 @@ func (c *Config) Login(site, user string, a *Account) {
 	if a == nil || site == "" || user == "" {
 		return
 	}
+	user = NormalizeUsername(user)
+	if user == "" {
+		return
+	}
 	f := c.EnsureFarm(site)
 	a.Username = user
 	if i := f.accountIndex(user); i >= 0 {
@@ -628,6 +648,7 @@ func (c *Config) Logout(site, user string) (string, error) {
 	if i < 0 {
 		return "", fmt.Errorf("not logged in to %s account %s", site, user)
 	}
+	user = f.Users[i].Username
 	wasActive := f.ActiveUser() == user
 	f.Users = append(f.Users[:i], f.Users[i+1:]...)
 	if len(f.Users) == 0 {
@@ -653,9 +674,11 @@ func (c *Config) Switch(site, user string) error {
 	if !f.HasLogin() {
 		return fmt.Errorf("not logged in to %s", site)
 	}
-	if f.accountIndex(user) < 0 {
+	i := f.accountIndex(user)
+	if i < 0 {
 		return fmt.Errorf("not logged in to %s account %s", site, user)
 	}
+	user = f.Users[i].Username
 	if f.Users[0].Username == user {
 		f.User = ""
 	} else {
