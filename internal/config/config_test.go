@@ -141,3 +141,29 @@ func TestLegacyPlaintextCredentialsStayInConfig(t *testing.T) {
 	assert.Contains(t, string(data), "insecure_storage: true")
 	assert.NotContains(t, string(data), "credential_ref")
 }
+
+func TestLoadDirHandlesNilLoginsAndAccounts(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte("logins:\n  empty.example.org:\n  wiki.example.org:\n    user: Alice\n    users:\n      Alice:\n"), 0o600))
+
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	assert.NotContains(t, c.Logins, "empty.example.org")
+	require.Contains(t, c.Logins, "wiki.example.org")
+	assert.NotNil(t, c.Logins["wiki.example.org"].Users["Alice"])
+
+	user, account, ok := c.ActiveAccount("wiki.example.org")
+	require.True(t, ok)
+	assert.Equal(t, "Alice", user)
+	assert.NotNil(t, account)
+
+	require.NoError(t, c.Save())
+
+	reloaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	user, account, ok = reloaded.ActiveAccount("wiki.example.org")
+	require.True(t, ok)
+	assert.Equal(t, "Alice", user)
+	assert.NotNil(t, account)
+}

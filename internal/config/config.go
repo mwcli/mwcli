@@ -199,13 +199,19 @@ func LoadDir(dir string) (*Config, error) {
 	if c.Logins == nil {
 		c.Logins = map[string]*Login{}
 	}
-	for _, l := range c.Logins {
-		if l.Users == nil {
-			l.Users = map[string]*Account{}
+	for site, login := range c.Logins {
+		if login == nil {
+			delete(c.Logins, site)
+			continue
 		}
-	}
-	for _, login := range c.Logins {
-		for _, account := range login.Users {
+		if login.Users == nil {
+			login.Users = map[string]*Account{}
+		}
+		for user, account := range login.Users {
+			if account == nil {
+				account = &Account{}
+				login.Users[user] = account
+			}
 			// Preserve credentials from older plaintext config files. A later save
 			// must not silently move them to a keyring the user did not choose.
 			if account.CredentialRef == "" && hasSecrets(account.secrets()) {
@@ -280,8 +286,11 @@ func credentialRef(site, user string) string {
 
 func (c *Config) loadCredentials() error {
 	for site, login := range c.Logins {
+		if login == nil {
+			continue
+		}
 		for user, account := range login.Users {
-			if account.CredentialRef == "" {
+			if account == nil || account.CredentialRef == "" {
 				continue
 			}
 			data, err := keyringGet(keyringService, account.CredentialRef)
@@ -304,9 +313,15 @@ func (c *Config) withStoredCredentials() *Config {
 	stored := *c
 	stored.Logins = make(map[string]*Login, len(c.Logins))
 	for site, login := range c.Logins {
+		if login == nil {
+			continue
+		}
 		l := *login
 		l.Users = make(map[string]*Account, len(login.Users))
 		for user, account := range login.Users {
+			if account == nil {
+				continue
+			}
 			a := *account
 			secrets := a.secrets()
 			if hasSecrets(secrets) {
@@ -352,8 +367,11 @@ func readCredentialRefs(path string) map[string]bool {
 func credentialRefs(c *Config) map[string]bool {
 	refs := map[string]bool{}
 	for _, login := range c.Logins {
+		if login == nil {
+			continue
+		}
 		for _, account := range login.Users {
-			if account.CredentialRef != "" {
+			if account != nil && account.CredentialRef != "" {
 				refs[account.CredentialRef] = true
 			}
 		}
@@ -433,20 +451,29 @@ func HostOf(api string) (string, error) {
 // ActiveAccount returns the active user and account of site.
 func (c *Config) ActiveAccount(site string) (string, *Account, bool) {
 	l, ok := c.Logins[site]
-	if !ok {
+	if !ok || l == nil {
 		return "", nil, false
 	}
 	a, ok := l.Users[l.User]
-	return l.User, a, ok
+	if !ok || a == nil {
+		return "", nil, false
+	}
+	return l.User, a, true
 }
 
 // Login stores an account and makes it active on site. The site becomes the
 // default only when there is none yet; `mw site default` changes it later.
 func (c *Config) Login(site, user string, a *Account) {
+	if a == nil {
+		a = &Account{}
+	}
 	l, ok := c.Logins[site]
-	if !ok {
+	if !ok || l == nil {
 		l = &Login{Users: map[string]*Account{}}
 		c.Logins[site] = l
+	}
+	if l.Users == nil {
+		l.Users = map[string]*Account{}
 	}
 	l.Users[user] = a
 	l.User = user
