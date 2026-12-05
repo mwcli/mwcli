@@ -4,6 +4,7 @@ package config
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -208,6 +209,9 @@ type Config struct {
 	Dir     string  `yaml:"-"`
 	Context string  `yaml:"context,omitempty"`
 	Farms   []*Farm `yaml:"farms,omitempty"`
+	// keyring maps the keyring entries config.yml pointed at when it was read
+	// or last saved to the secrets they held, "" when unknown.
+	keyring map[string]string
 }
 
 func (c *Config) farmIndex(name string) int {
@@ -286,6 +290,10 @@ func LoadDir(dir string) (*Config, error) {
 		if err := yaml.Unmarshal(b, c); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", c.Path(), err)
 		}
+	}
+	c.keyring = map[string]string{}
+	for ref := range credentialRefs(c) {
+		c.keyring[ref] = ""
 	}
 	cleanedFarms := make([]*Farm, 0, len(c.Farms))
 	seenFarms := make(map[string]bool, len(c.Farms))
@@ -368,7 +376,11 @@ func (c *Config) Save() error {
 	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
 		return err
 	}
-	persisted := c.withStoredCredentials()
+	inUse := readCredentialRefs(c.Path())
+	for ref := range c.keyring {
+		inUse[ref] = true
+	}
+	persisted, saved := c.withStoredCredentials(inUse)
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
@@ -382,12 +394,19 @@ func (c *Config) Save() error {
 	if strings.TrimSpace(string(b)) == "{}" {
 		b = nil
 	}
-	oldRefs := readCredentialRefs(c.Path())
 	if err := writeFile(c.Path(), b); err != nil {
 		return err
 	}
 	newRefs := credentialRefs(persisted)
-	for ref := range oldRefs {
+	c.keyring = map[string]string{}
+	for ref := range newRefs {
+		c.keyring[ref] = ""
+	}
+	for account, s := range saved {
+		account.CredentialRef = s.ref
+		c.keyring[s.ref] = s.data
+	}
+	for ref := range inUse {
 		if !newRefs[ref] {
 			if err := keyringDelete(keyringService, ref); err != nil && !errors.Is(err, keyring.ErrNotFound) {
 				fmt.Fprintf(os.Stderr, "warning: could not remove an unused credential from the system keyring: %v\n", err)
@@ -444,12 +463,30 @@ func (c *Config) loadCredentials() error {
 				continue
 			}
 			account.setSecrets(secrets)
+			if b, err := json.Marshal(secrets); err == nil {
+				c.keyring[account.CredentialRef] = string(b)
+			}
 		}
 	}
 	return nil
 }
 
-func (c *Config) withStoredCredentials() *Config {
+// unusedCredentialRef returns a keyring entry name that no saved config uses.
+func unusedCredentialRef(site, user string) string {
+	nonce := make([]byte, 16)
+	_, _ = rand.Read(nonce)
+	h := sha256.Sum256([]byte(site + "\x00" + user + "\x00" + hex.EncodeToString(nonce)))
+	return hex.EncodeToString(h[:])
+}
+
+type savedSecrets struct{ ref, data string }
+
+// withStoredCredentials moves secrets to the keyring. Until config.yml is
+// replaced, the old file still points at inUse, so a changed secret goes to a
+// new entry instead of overwriting one of those. It returns the entry of each
+// account kept in the keyring.
+func (c *Config) withStoredCredentials(inUse map[string]bool) (*Config, map[*Account]savedSecrets) {
+	saved := map[*Account]savedSecrets{}
 	stored := *c
 	stored.Farms = make([]*Farm, 0, len(c.Farms))
 	for _, farm := range c.Farms {
@@ -474,12 +511,16 @@ func (c *Config) withStoredCredentials() *Config {
 						ref = credentialRef(farm.Name, a.Username)
 					}
 					data, err := json.Marshal(secrets)
-					if err == nil {
+					if err == nil && (ref != a.CredentialRef || string(data) != c.keyring[ref]) {
+						if inUse[ref] {
+							ref = unusedCredentialRef(farm.Name, a.Username)
+						}
 						err = keyringSet(keyringService, ref, string(data))
 					}
 					if err == nil {
 						a.clearSecrets()
 						a.CredentialRef = ref
+						saved[account] = savedSecrets{ref: ref, data: string(data)}
 					} else {
 						a.CredentialRef = ""
 						keyringFallbackWarning.Do(func() {
@@ -500,7 +541,7 @@ func (c *Config) withStoredCredentials() *Config {
 		}
 		stored.Farms = append(stored.Farms, &f)
 	}
-	return &stored
+	return &stored, saved
 }
 
 func readCredentialRefs(path string) map[string]bool {

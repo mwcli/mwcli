@@ -389,3 +389,72 @@ func TestUsernameMergeKeepsCredentialRefWhenSaveFails(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, data, "good", "the old config's OAuth 2 credentials stay intact")
 }
+
+func TestReloginNeverOverwritesKeyringEntriesOfSavedConfig(t *testing.T) {
+	keyring.MockInit()
+	oauthRef := credentialRef("wiki", "Jane Doe")
+	require.NoError(t, keyring.Set(keyringService, oauthRef, `{"oauth_token":"good"}`))
+	require.NoError(t, keyring.Set(keyringService, "session-ref", `{"cookies":{"session":"old"}}`))
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	original := []byte("farms:\n  - name: wiki\n    users:\n      - username: Jane Doe\n        auth: oauth2\n        credential_ref: " + oauthRef + "\n      - username: Jane_Doe\n        auth: session\n        credential_ref: session-ref\n")
+	require.NoError(t, os.WriteFile(path, original, 0o600))
+
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	c.Login("wiki", "Jane Doe", &Account{Auth: AuthSession, Cookies: map[string]string{"session": "new"}})
+
+	// A directory in place of config.yml makes the final rename fail.
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.MkdirAll(filepath.Join(path, "keep"), 0o700))
+	require.Error(t, c.Save())
+	data, err := keyring.Get(keyringService, oauthRef)
+	require.NoError(t, err)
+	assert.Contains(t, data, "good")
+	data, err = keyring.Get(keyringService, "session-ref")
+	require.NoError(t, err)
+	assert.Contains(t, data, "old")
+
+	require.NoError(t, os.RemoveAll(path))
+	require.NoError(t, os.WriteFile(path, original, 0o600))
+	require.NoError(t, c.Save())
+	reloaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	_, a, ok := reloaded.ActiveAccount("wiki")
+	require.True(t, ok)
+	assert.Equal(t, "new", a.Cookies["session"])
+	assert.NotEqual(t, oauthRef, a.CredentialRef)
+	assert.NotEqual(t, "session-ref", a.CredentialRef)
+	for _, ref := range []string{oauthRef, "session-ref"} {
+		_, err = keyring.Get(keyringService, ref)
+		assert.ErrorIs(t, err, keyring.ErrNotFound, "unused entries are removed after a successful save")
+	}
+}
+
+func TestSaveSkipsUnchangedKeyringEntries(t *testing.T) {
+	keyring.MockInit()
+	dir := t.TempDir()
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	c.Login("wiki", "Alice", &Account{Auth: AuthOAuth2, OAuthToken: "tok"})
+	require.NoError(t, c.Save())
+	ref := credentialRef("wiki", "Alice")
+
+	loaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	require.NoError(t, loaded.Save())
+	_, a, ok := loaded.ActiveAccount("wiki")
+	require.True(t, ok)
+	assert.Equal(t, ref, a.CredentialRef, "an unchanged secret keeps its entry")
+
+	a.OAuthToken = "refreshed"
+	require.NoError(t, loaded.Save())
+	reloaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	_, a, ok = reloaded.ActiveAccount("wiki")
+	require.True(t, ok)
+	assert.Equal(t, "refreshed", a.OAuthToken)
+	assert.NotEqual(t, ref, a.CredentialRef, "a changed secret moves to a new entry")
+	_, err = keyring.Get(keyringService, ref)
+	assert.ErrorIs(t, err, keyring.ErrNotFound)
+}
