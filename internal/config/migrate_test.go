@@ -137,3 +137,72 @@ func TestMigrationThatWouldNotLoadLeavesTheFile(t *testing.T) {
 	assert.Equal(t, old, string(data))
 	assert.NoFileExists(t, path+".v1.bak")
 }
+
+func TestMigrationRefusesFarmsDifferingOnlyInCase(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	old := `farms:
+  Wiki:
+    - host: one.example.org
+  wiki:
+    - host: two.example.org
+logins:
+  Wiki:
+    user: Alice
+    users:
+      Alice:
+        auth: session
+  wiki:
+    user: Bob
+    users:
+      Bob:
+        auth: session
+`
+	require.NoError(t, os.WriteFile(path, []byte(old), 0o600))
+	_, err := LoadDir(dir)
+	assert.ErrorContains(t, err, "duplicate farm")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, old, string(data))
+	assert.NoFileExists(t, path+".v1.bak")
+}
+
+func TestVersionAndVersion1EntriesThroughMergeKeys(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte("<<: {version: 3}\nfarms: []\n"), 0o600))
+	_, err := LoadDir(dir)
+	assert.ErrorContains(t, err, "newer than this mw supports")
+	require.NoError(t, os.WriteFile(path, []byte("<<: {version: 1.5}\n"), 0o600))
+	_, err = LoadDir(dir)
+	assert.ErrorContains(t, err, "invalid version")
+
+	require.NoError(t, os.WriteFile(path, []byte(`base: &users
+  Alice:
+    auth: session
+    cookies: {session: abc}
+sites: &sites
+  docs:
+    - host: wiki.example.org
+farms:
+  <<: *sites
+logins:
+  docs:
+    user: Alice
+    users:
+      <<: *users
+      Bob:
+        auth: session
+`), 0o600))
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	f := c.Farm("docs")
+	require.NotNil(t, f)
+	assert.Equal(t, []FarmSite{{Host: "wiki.example.org"}}, f.Sites)
+	assert.Equal(t, []string{"Alice", "Bob"}, f.UserNames())
+	user, a, ok := c.ActiveAccount("docs")
+	require.True(t, ok)
+	assert.Equal(t, "Alice", user)
+	assert.Equal(t, "abc", a.Cookies["session"])
+	assert.Nil(t, f.Account("<<"))
+}

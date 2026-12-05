@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -17,7 +16,8 @@ import (
 // both in one ordered list of farms. mw 0.6.0 wrote version 2 without the key.
 const Version = 2
 
-// fileVersion returns the format of config.yml contents b.
+// fileVersion returns the format of config.yml contents b. The top-level map
+// is decoded, so a key given through a YAML merge key counts.
 func fileVersion(b []byte) (int, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(b, &doc); err != nil {
@@ -26,26 +26,21 @@ func fileVersion(b []byte) (int, error) {
 	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
 		return Version, nil
 	}
-	root := doc.Content[0]
-	v1 := false
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		key, value := root.Content[i], root.Content[i+1]
-		switch key.Value {
-		case "version":
-			var v int
-			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&v) != nil || v < 1 {
-				return 0, fmt.Errorf("invalid version %q", value.Value)
-			}
-			return v, nil
-		case "logins":
-			v1 = true
-		case "farms":
-			if value.Kind == yaml.MappingNode {
-				v1 = true
-			}
-		}
+	var root map[string]yaml.Node
+	if err := doc.Content[0].Decode(&root); err != nil {
+		return 0, err
 	}
-	if v1 {
+	if value, ok := root["version"]; ok {
+		var v int
+		if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&v) != nil || v < 1 {
+			return 0, fmt.Errorf("invalid version %q", value.Value)
+		}
+		return v, nil
+	}
+	if _, ok := root["logins"]; ok {
+		return 1, nil
+	}
+	if farms, ok := root["farms"]; ok && farms.Kind == yaml.MappingNode {
 		return 1, nil
 	}
 	return Version, nil
@@ -103,57 +98,55 @@ func (c *Config) migrate(b []byte, locked bool) ([]byte, error) {
 // migrateV1 converts version 1 contents to the current format. Version 1
 // looked up an API in the farms sorted by name, and version 2 looks in the
 // order listed, so the farms are sorted by name to keep which farm, and so
-// which account, a request uses. Credential references stay, so accounts in
-// the system keyring keep working. The result is checked as LoadDir checks it,
-// so a file that would not load is not written.
+// which account, a request uses. Users are sorted by name too, as version 1
+// kept them in a map. Farms and logins are matched by exact name, as in
+// version 1; names that differ only in case are refused by the check below.
+// Credential references stay, so accounts in the system keyring keep working.
+// The result is checked as LoadDir checks it, so a file that would not load is
+// not written.
 func migrateV1(b []byte) ([]byte, error) {
 	var old struct {
-		Context string    `yaml:"context"`
-		Farms   yaml.Node `yaml:"farms"`
-		Logins  yaml.Node `yaml:"logins"`
+		Context string                `yaml:"context"`
+		Farms   map[string][]FarmSite `yaml:"farms"`
+		Logins  map[string]*struct {
+			User  string              `yaml:"user"`
+			Users map[string]*Account `yaml:"users"`
+		} `yaml:"logins"`
 	}
 	if err := yaml.Unmarshal(b, &old); err != nil {
 		return nil, err
 	}
+	names := make([]string, 0, len(old.Farms)+len(old.Logins))
+	for name := range old.Farms {
+		names = append(names, name)
+	}
+	for name := range old.Logins {
+		if _, ok := old.Farms[name]; !ok {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
 	c := &Config{Version: Version, Context: old.Context}
-	if err := eachEntry(&old.Farms, func(name string, value *yaml.Node) error {
-		var sites []FarmSite
-		if err := value.Decode(&sites); err != nil {
-			return fmt.Errorf("farm %q: %w", name, err)
-		}
-		f := c.EnsureFarm(name)
-		f.Sites = append(f.Sites, sites...)
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	if err := eachEntry(&old.Logins, func(name string, value *yaml.Node) error {
-		var login struct {
-			User  string    `yaml:"user"`
-			Users yaml.Node `yaml:"users"`
-		}
-		if err := value.Decode(&login); err != nil {
-			return fmt.Errorf("login %q: %w", name, err)
-		}
-		f := c.EnsureFarm(name)
-		f.User = login.User
-		return eachEntry(&login.Users, func(user string, value *yaml.Node) error {
-			a := &Account{}
-			if err := value.Decode(a); err != nil {
-				return fmt.Errorf("login %q user %q: %w", name, user, err)
+	for _, name := range names {
+		f := &Farm{Name: name, Sites: old.Farms[name]}
+		if login := old.Logins[name]; login != nil {
+			f.User = login.User
+			users := make([]string, 0, len(login.Users))
+			for user := range login.Users {
+				users = append(users, user)
 			}
-			a.Username = user
-			f.Users = append(f.Users, a)
-			return nil
-		})
-	}); err != nil {
-		return nil, err
-	}
-	sort.SliceStable(c.Farms, func(i, j int) bool { return c.Farms[i].Name < c.Farms[j].Name })
-	for _, f := range c.Farms {
-		if len(f.Users) > 0 && f.User == f.Users[0].Username {
-			f.User = ""
+			sort.Strings(users)
+			for _, user := range users {
+				if a := login.Users[user]; a != nil {
+					a.Username = user
+					f.Users = append(f.Users, a)
+				}
+			}
+			if len(f.Users) > 0 && f.User == f.Users[0].Username {
+				f.User = ""
+			}
 		}
+		c.Farms = append(c.Farms, f)
 	}
 	b, err := encodeConfig(c)
 	if err != nil {
@@ -167,21 +160,4 @@ func migrateV1(b []byte) ([]byte, error) {
 		return nil, fmt.Errorf("%w; fix it in the file and run mw again", err)
 	}
 	return b, nil
-}
-
-// eachEntry calls fn for each key of mapping node n in order. An empty or
-// null node has no entries.
-func eachEntry(n *yaml.Node, fn func(string, *yaml.Node) error) error {
-	switch {
-	case n.Kind == 0 || n.Tag == "!!null":
-		return nil
-	case n.Kind != yaml.MappingNode:
-		return errors.New("expected a map")
-	}
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		if err := fn(n.Content[i].Value, n.Content[i+1]); err != nil {
-			return err
-		}
-	}
-	return nil
 }
