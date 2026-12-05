@@ -51,7 +51,7 @@ func TestLoadMigratesVersion0(t *testing.T) {
 	assert.Equal(t, "docs", c.Context)
 	require.Len(t, c.Farms, 3)
 	assert.Equal(t, []string{"acme", "docs", "wiki.example.net"}, []string{c.Farms[0].Name, c.Farms[1].Name, c.Farms[2].Name}, "sorted by name, as version 0 looked them up")
-	assert.Equal(t, "https://{host}/w/api.php", c.Farms[0].Sites[0].API)
+	assert.Equal(t, []FarmSite{{Host: "*.acme.example"}}, c.Farms[0].Sites, "the usual API is not kept")
 	assert.Equal(t, []FarmSite{{Host: "wiki.example.org", Aliases: []string{"handbook"}}}, c.Farms[1].Sites)
 
 	user, a, ok := c.ActiveAccount("docs")

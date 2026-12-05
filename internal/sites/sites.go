@@ -374,5 +374,5 @@ func byFarm(cfg *config.Config, name string) (Resolved, bool) {
 }
 
 func farmSite(w config.FarmSite) *config.Site {
-	return &config.Site{API: farmSiteAPI(w), Aliases: w.Aliases, Server: w.Server, Script: w.Script, ArticlePath: w.ArticlePath}
+	return &config.Site{API: farmSiteAPI(w), Aliases: w.Aliases}
 }

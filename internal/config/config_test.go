@@ -602,3 +602,44 @@ func TestSaveLockFileIsHidden(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{configFile, "." + configFile + ".lock"}, names)
 }
+
+func TestSaveOmitsDefaultAPIAndDropsPageURLKeys(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte(`version: 1
+farms:
+  - name: docs
+    sites:
+      - host: wiki.example.org
+        api: https://wiki.example.org/w/api.php
+        server: https://wiki.example.org
+        script: /w/index.php
+        articlepath: /wiki/$1
+      - host: other.example.org
+        api: https://other.example.org/docs/api.php
+      - host: '*.example.net'
+        api: https://{host}/w/api.php
+      - host: '*.example.com'
+        api: https://{host}/api.php
+`), 0o600))
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	assert.Equal(t, "https://wiki.example.org/w/api.php", c.Farm("docs").Sites[0].API, "loaded values stay as written")
+	c.Context = "docs"
+	require.NoError(t, c.Save())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, `version: 1
+context: docs
+farms:
+  - name: docs
+    sites:
+      - host: wiki.example.org
+      - host: other.example.org
+        api: https://other.example.org/docs/api.php
+      - host: '*.example.net'
+      - host: '*.example.com'
+        api: https://{host}/api.php
+`, string(data))
+	assert.Equal(t, "https://wiki.example.org/w/api.php", c.Farm("docs").Sites[0].API, "saving leaves the loaded config alone")
+}

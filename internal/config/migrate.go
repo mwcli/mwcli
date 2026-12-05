@@ -155,7 +155,10 @@ func migrateV0(b []byte) ([]byte, error) {
 	sort.Strings(names)
 	c := &Config{Version: Version, Context: old.Context}
 	for _, name := range names {
-		f := &Farm{Name: name, Sites: old.Farms[name]}
+		f := &Farm{Name: name}
+		for _, w := range old.Farms[name] {
+			f.Sites = append(f.Sites, w.withoutDefaultAPI())
+		}
 		if login := old.Logins[name]; login != nil {
 			// Version 0 used no account when user was empty or named no
 			// account, and version 1 would use the first one.

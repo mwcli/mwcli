@@ -108,38 +108,42 @@ type Account struct {
 	AccessSecret   string `yaml:"access_secret,omitempty"`
 }
 
-// Site is one wiki: one api.php. Server, Script and ArticlePath come from the
-// wiki's siteinfo when the site is added, for page URLs.
+// Site is one wiki: one api.php. ArticlePath comes from the wiki's siteinfo
+// when it is found, so that the API cache can tell its page URLs.
 type Site struct {
 	API string `yaml:"api"`
 	// Aliases are other names --wiki accepts for the site, such as an
 	// interwiki prefix or a domain that redirects to it.
 	Aliases     []string `yaml:"aliases,omitempty"`
-	Server      string   `yaml:"server,omitempty"`
-	Script      string   `yaml:"script,omitempty"`
 	ArticlePath string   `yaml:"articlepath,omitempty"`
 }
 
 // PageURL returns the URL of an index.php page such as "Special:Version".
+// index.php is next to api.php, in the wiki's script path.
 func (s *Site) PageURL(title string) string {
-	server := s.Server
-	if strings.HasPrefix(server, "//") {
-		server = "https:" + server
-	}
-	if server == "" || s.Script == "" {
-		return strings.TrimSuffix(s.API, "api.php") + "index.php?title=" + url.QueryEscape(title)
-	}
-	return server + s.Script + "?title=" + url.QueryEscape(title)
+	return strings.TrimSuffix(s.API, "api.php") + "index.php?title=" + url.QueryEscape(title)
 }
 
 // FarmSite is a wiki endpoint and the names accepted for it within a farm.
+// API is empty when it is the usual one of the host (DefaultAPI, or
+// DefaultPatternAPI for a pattern). Page URLs are made from the API, as
+// index.php is next to api.php.
 type FarmSite struct {
-	Host        string   `yaml:"host"`
-	Aliases     []string `yaml:"aliases,omitempty"`
-	API         string   `yaml:"api,omitempty"`
-	Server      string   `yaml:"server,omitempty"`
-	Script      string   `yaml:"script,omitempty"`
-	ArticlePath string   `yaml:"articlepath,omitempty"`
+	Host    string   `yaml:"host"`
+	Aliases []string `yaml:"aliases,omitempty"`
+	API     string   `yaml:"api,omitempty"`
+}
+
+// DefaultPatternAPI is the API of a host pattern such as *.example.org that
+// gives none.
+const DefaultPatternAPI = "https://{host}/w/api.php"
+
+// withoutDefaultAPI returns w with API empty when it is the usual one.
+func (w FarmSite) withoutDefaultAPI() FarmSite {
+	if w.API == DefaultAPI(w.Host) || strings.HasPrefix(w.Host, "*.") && w.API == DefaultPatternAPI {
+		w.API = ""
+	}
+	return w
 }
 
 // Farm holds the wiki endpoints and stored accounts of one wiki farm.
@@ -600,7 +604,10 @@ func (c *Config) withStoredCredentials(inUse map[string]bool) (*Config, map[*Acc
 			continue
 		}
 		f := *farm
-		f.Sites = append([]FarmSite(nil), farm.Sites...)
+		f.Sites = make([]FarmSite, 0, len(farm.Sites))
+		for _, w := range farm.Sites {
+			f.Sites = append(f.Sites, w.withoutDefaultAPI())
+		}
 		f.Users = make([]*Account, 0, len(farm.Users))
 		for _, account := range farm.Users {
 			if account == nil || account.Username == "" {
