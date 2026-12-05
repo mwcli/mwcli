@@ -3,6 +3,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -81,6 +82,7 @@ const (
 
 // Account is one logged-in user of a site.
 type Account struct {
+	Username          string    `yaml:"username"`
 	Auth              string    `yaml:"auth"`
 	OAuthToken        string    `yaml:"oauth_token,omitempty"`
 	OAuthRefreshToken string    `yaml:"oauth_refresh_token,omitempty"`
@@ -139,18 +141,100 @@ type FarmSite struct {
 	ArticlePath string   `yaml:"articlepath,omitempty"`
 }
 
-// Login holds the accounts of one site and which one is active.
-type Login struct {
-	User  string              `yaml:"user,omitempty"`
-	Users map[string]*Account `yaml:"users,omitempty"`
+// Farm holds the wiki endpoints and stored accounts of one wiki farm.
+// Site names the farm's default site (host, alias or API URL); when omitted,
+// the first non-pattern site in Sites is the default. User names the active
+// account; when omitted, the first account in Users is active.
+type Farm struct {
+	Name  string     `yaml:"name"`
+	Site  string     `yaml:"site,omitempty"`
+	Sites []FarmSite `yaml:"sites,omitempty"`
+	User  string     `yaml:"user,omitempty"`
+	Users []*Account `yaml:"users,omitempty"`
+}
+
+func (f *Farm) accountIndex(user string) int {
+	if f == nil || user == "" {
+		return -1
+	}
+	for i, a := range f.Users {
+		if a != nil && a.Username == user {
+			return i
+		}
+	}
+	return -1
+}
+
+// Account returns the stored account for user, or nil if absent.
+func (f *Farm) Account(user string) *Account {
+	if i := f.accountIndex(user); i >= 0 {
+		return f.Users[i]
+	}
+	return nil
+}
+
+// HasLogin reports whether f has at least one stored account.
+func (f *Farm) HasLogin() bool { return f != nil && len(f.Users) > 0 }
+
+// ActiveUser returns the active user of f: f.User when set, else the first
+// user in f.Users.
+func (f *Farm) ActiveUser() string {
+	if f == nil {
+		return ""
+	}
+	if f.User != "" {
+		return f.User
+	}
+	for _, a := range f.Users {
+		if a != nil && a.Username != "" {
+			return a.Username
+		}
+	}
+	return ""
 }
 
 // Config is config.yml of the configuration directory.
 type Config struct {
-	Dir     string                `yaml:"-"`
-	Context string                `yaml:"context,omitempty"`
-	Farms   map[string][]FarmSite `yaml:"farms,omitempty"`
-	Logins  map[string]*Login     `yaml:"logins,omitempty"`
+	Dir     string  `yaml:"-"`
+	Context string  `yaml:"context,omitempty"`
+	Farms   []*Farm `yaml:"farms,omitempty"`
+}
+
+func (c *Config) farmIndex(name string) int {
+	if c == nil || name == "" {
+		return -1
+	}
+	for i, f := range c.Farms {
+		if f != nil && strings.EqualFold(f.Name, name) {
+			return i
+		}
+	}
+	return -1
+}
+
+// Farm returns the farm matching name case-insensitively, or nil if absent.
+func (c *Config) Farm(name string) *Farm {
+	if i := c.farmIndex(name); i >= 0 {
+		return c.Farms[i]
+	}
+	return nil
+}
+
+// EnsureFarm returns the farm matching name case-insensitively, appending a new entry if absent.
+func (c *Config) EnsureFarm(name string) *Farm {
+	if f := c.Farm(name); f != nil {
+		return f
+	}
+	f := &Farm{Name: name}
+	c.Farms = append(c.Farms, f)
+	return f
+}
+
+// DeleteFarm removes the farm named name if present.
+func (c *Config) DeleteFarm(name string) {
+	if i := c.farmIndex(name); i >= 0 {
+		c.Farms = append(c.Farms[:i], c.Farms[i+1:]...)
+	}
 }
 
 // Dir returns the configuration directory: MW_CONFIG_DIR, $XDG_CONFIG_HOME/mw,
@@ -193,26 +277,56 @@ func LoadDir(dir string) (*Config, error) {
 			return nil, fmt.Errorf("parse %s: %w", c.Path(), err)
 		}
 	}
-	if c.Farms == nil {
-		c.Farms = map[string][]FarmSite{}
-	}
-	if c.Logins == nil {
-		c.Logins = map[string]*Login{}
-	}
-	for _, l := range c.Logins {
-		if l.Users == nil {
-			l.Users = map[string]*Account{}
+	cleanedFarms := make([]*Farm, 0, len(c.Farms))
+	seenFarms := make(map[string]bool, len(c.Farms))
+	for _, farm := range c.Farms {
+		if farm == nil {
+			continue
 		}
-	}
-	for _, login := range c.Logins {
-		for _, account := range login.Users {
+		cleaned := make([]*Account, 0, len(farm.Users))
+		seen := make(map[string]int, len(farm.Users))
+		for _, account := range farm.Users {
+			if account == nil || account.Username == "" {
+				continue
+			}
 			// Preserve credentials from older plaintext config files. A later save
 			// must not silently move them to a keyring the user did not choose.
 			if account.CredentialRef == "" && hasSecrets(account.secrets()) {
 				account.InsecureStorage = true
 			}
+			if pos, ok := seen[account.Username]; ok {
+				cleaned[pos] = account
+				continue
+			}
+			seen[account.Username] = len(cleaned)
+			cleaned = append(cleaned, account)
 		}
+		farm.Users = cleaned
+		if len(farm.Users) == 0 {
+			farm.User = ""
+		} else if farm.User != "" && farm.Account(farm.User) == nil {
+			farm.User = ""
+		}
+		if farm.Name == "" {
+			if len(farm.Sites) == 0 && len(farm.Users) == 0 && farm.Site == "" {
+				continue
+			}
+			return nil, fmt.Errorf("parse %s: farm entry is missing name", c.Path())
+		}
+		if !ValidSiteName(farm.Name) {
+			return nil, fmt.Errorf("parse %s: invalid farm name %q", c.Path(), farm.Name)
+		}
+		key := strings.ToLower(farm.Name)
+		if seenFarms[key] {
+			return nil, fmt.Errorf("parse %s: duplicate farm %q", c.Path(), farm.Name)
+		}
+		seenFarms[key] = true
+		if len(farm.Sites) == 0 && len(farm.Users) == 0 && farm.Site == "" {
+			continue
+		}
+		cleanedFarms = append(cleanedFarms, farm)
 	}
+	c.Farms = cleanedFarms
 	if err := c.loadCredentials(); err != nil {
 		return nil, err
 	}
@@ -226,10 +340,16 @@ func (c *Config) Save() error {
 		return err
 	}
 	persisted := c.withStoredCredentials()
-	b, err := yaml.Marshal(persisted)
-	if err != nil {
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(persisted); err != nil {
 		return err
 	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	b := buf.Bytes()
 	if strings.TrimSpace(string(b)) == "{}" {
 		b = nil
 	}
@@ -279,19 +399,19 @@ func credentialRef(site, user string) string {
 }
 
 func (c *Config) loadCredentials() error {
-	for site, login := range c.Logins {
-		for user, account := range login.Users {
+	for _, farm := range c.Farms {
+		for _, account := range farm.Users {
 			if account.CredentialRef == "" {
 				continue
 			}
 			data, err := keyringGet(keyringService, account.CredentialRef)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "warning: credentials for %s account %s are unavailable in the system keyring; log in again: %v\n", site, user, err)
+				fmt.Fprintf(os.Stderr, "warning: credentials for %s account %s are unavailable in the system keyring; log in again: %v\n", farm.Name, account.Username, err)
 				continue
 			}
 			var secrets accountSecrets
 			if err := json.Unmarshal([]byte(data), &secrets); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: could not decode credentials for %s account %s from the system keyring; log in again: %v\n", site, user, err)
+				fmt.Fprintf(os.Stderr, "warning: could not decode credentials for %s account %s from the system keyring; log in again: %v\n", farm.Name, account.Username, err)
 				continue
 			}
 			account.setSecrets(secrets)
@@ -302,18 +422,25 @@ func (c *Config) loadCredentials() error {
 
 func (c *Config) withStoredCredentials() *Config {
 	stored := *c
-	stored.Logins = make(map[string]*Login, len(c.Logins))
-	for site, login := range c.Logins {
-		l := *login
-		l.Users = make(map[string]*Account, len(login.Users))
-		for user, account := range login.Users {
+	stored.Farms = make([]*Farm, 0, len(c.Farms))
+	for _, farm := range c.Farms {
+		if farm == nil || farm.Name == "" {
+			continue
+		}
+		f := *farm
+		f.Sites = append([]FarmSite(nil), farm.Sites...)
+		f.Users = make([]*Account, 0, len(farm.Users))
+		for _, account := range farm.Users {
+			if account == nil || account.Username == "" {
+				continue
+			}
 			a := *account
 			secrets := a.secrets()
 			if hasSecrets(secrets) {
 				if a.InsecureStorage {
 					a.CredentialRef = ""
 				} else {
-					ref := credentialRef(site, user)
+					ref := credentialRef(farm.Name, a.Username)
 					data, err := json.Marshal(secrets)
 					if err == nil {
 						err = keyringSet(keyringService, ref, string(data))
@@ -329,9 +456,17 @@ func (c *Config) withStoredCredentials() *Config {
 					}
 				}
 			}
-			l.Users[user] = &a
+			f.Users = append(f.Users, &a)
 		}
-		stored.Logins[site] = &l
+		if len(f.Users) == 0 {
+			f.User = ""
+		} else if f.User == f.Users[0].Username {
+			f.User = ""
+		}
+		if len(f.Sites) == 0 && len(f.Users) == 0 && f.Site == "" {
+			continue
+		}
+		stored.Farms = append(stored.Farms, &f)
 	}
 	return &stored
 }
@@ -351,9 +486,12 @@ func readCredentialRefs(path string) map[string]bool {
 
 func credentialRefs(c *Config) map[string]bool {
 	refs := map[string]bool{}
-	for _, login := range c.Logins {
-		for _, account := range login.Users {
-			if account.CredentialRef != "" {
+	for _, farm := range c.Farms {
+		if farm == nil {
+			continue
+		}
+		for _, account := range farm.Users {
+			if account != nil && account.CredentialRef != "" {
 				refs[account.CredentialRef] = true
 			}
 		}
@@ -389,29 +527,42 @@ func ValidSiteName(name string) bool {
 
 // LoginNames returns the sites with logins in sorted order.
 func (c *Config) LoginNames() []string {
-	return sortedKeys(c.Logins)
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	names := make([]string, 0, len(m))
-	for k := range m {
-		names = append(names, k)
+	names := make([]string, 0, len(c.Farms))
+	for _, farm := range c.Farms {
+		if farm != nil && farm.HasLogin() {
+			names = append(names, farm.Name)
+		}
 	}
 	sort.Strings(names)
 	return names
 }
 
-// UserNames returns the users of a login in sorted order, active user first.
-func (l *Login) UserNames() []string {
-	names := make([]string, 0, len(l.Users))
-	for u := range l.Users {
-		if u != l.User {
-			names = append(names, u)
+// HasLogin reports whether site has at least one stored account.
+func (c *Config) HasLogin(site string) bool {
+	return c.Farm(site).HasLogin()
+}
+
+// UserNames returns the users of a farm in sorted order, active user first.
+func (f *Farm) UserNames() []string {
+	if f == nil {
+		return nil
+	}
+	active := f.ActiveUser()
+	names := make([]string, 0, len(f.Users))
+	hasActive := false
+	for _, a := range f.Users {
+		if a == nil || a.Username == "" {
+			continue
 		}
+		if a.Username == active {
+			hasActive = true
+			continue
+		}
+		names = append(names, a.Username)
 	}
 	sort.Strings(names)
-	if _, ok := l.Users[l.User]; ok {
-		names = append([]string{l.User}, names...)
+	if hasActive {
+		names = append([]string{active}, names...)
 	}
 	return names
 }
@@ -432,24 +583,36 @@ func HostOf(api string) (string, error) {
 
 // ActiveAccount returns the active user and account of site.
 func (c *Config) ActiveAccount(site string) (string, *Account, bool) {
-	l, ok := c.Logins[site]
-	if !ok {
+	f := c.Farm(site)
+	if f == nil {
 		return "", nil, false
 	}
-	a, ok := l.Users[l.User]
-	return l.User, a, ok
+	user := f.ActiveUser()
+	if user == "" {
+		return "", nil, false
+	}
+	a := f.Account(user)
+	return user, a, a != nil
 }
 
 // Login stores an account and makes it active on site. The site becomes the
 // default only when there is none yet; `mw site default` changes it later.
 func (c *Config) Login(site, user string, a *Account) {
-	l, ok := c.Logins[site]
-	if !ok {
-		l = &Login{Users: map[string]*Account{}}
-		c.Logins[site] = l
+	if a == nil || site == "" || user == "" {
+		return
 	}
-	l.Users[user] = a
-	l.User = user
+	f := c.EnsureFarm(site)
+	a.Username = user
+	if i := f.accountIndex(user); i >= 0 {
+		f.Users[i] = a
+	} else {
+		f.Users = append(f.Users, a)
+	}
+	if f.Users[0].Username == user {
+		f.User = ""
+	} else {
+		f.User = user
+	}
 	if c.Context == "" {
 		c.Context = site
 	}
@@ -457,34 +620,46 @@ func (c *Config) Login(site, user string, a *Account) {
 
 // Logout removes a user from site. It returns the user that became active, if any.
 func (c *Config) Logout(site, user string) (string, error) {
-	l, ok := c.Logins[site]
-	if !ok {
+	f := c.Farm(site)
+	if !f.HasLogin() {
 		return "", fmt.Errorf("not logged in to %s", site)
 	}
-	if _, ok := l.Users[user]; !ok {
+	i := f.accountIndex(user)
+	if i < 0 {
 		return "", fmt.Errorf("not logged in to %s account %s", site, user)
 	}
-	delete(l.Users, user)
-	if len(l.Users) == 0 {
-		delete(c.Logins, site)
+	wasActive := f.ActiveUser() == user
+	f.Users = append(f.Users[:i], f.Users[i+1:]...)
+	if len(f.Users) == 0 {
+		f.User = ""
+		if len(f.Sites) == 0 && f.Site == "" {
+			c.DeleteFarm(site)
+		}
 		return "", nil
 	}
-	if l.User == user {
-		l.User = l.UserNames()[0]
-		return l.User, nil
+	if wasActive {
+		f.User = ""
+		return f.ActiveUser(), nil
+	}
+	if f.User == f.Users[0].Username {
+		f.User = ""
 	}
 	return "", nil
 }
 
 // Switch makes user the active account of site.
 func (c *Config) Switch(site, user string) error {
-	l, ok := c.Logins[site]
-	if !ok {
+	f := c.Farm(site)
+	if !f.HasLogin() {
 		return fmt.Errorf("not logged in to %s", site)
 	}
-	if _, ok := l.Users[user]; !ok {
+	if f.accountIndex(user) < 0 {
 		return fmt.Errorf("not logged in to %s account %s", site, user)
 	}
-	l.User = user
+	if f.Users[0].Username == user {
+		f.User = ""
+	} else {
+		f.User = user
+	}
 	return nil
 }

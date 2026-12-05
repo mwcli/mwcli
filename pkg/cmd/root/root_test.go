@@ -853,7 +853,8 @@ func (e *env) run(stdin string, args ...string) (string, string, int) {
 func (e *env) store(user string, a *config.Account) *config.Config {
 	cfg, err := config.LoadDir(e.dir)
 	require.NoError(e.t, err)
-	cfg.Farms[e.host] = []config.FarmSite{{Host: e.host, API: e.api}}
+	f := cfg.EnsureFarm(e.host)
+	f.Sites = []config.FarmSite{{Host: e.host, API: e.api}}
 	cfg.Login(e.host, user, a)
 	require.NoError(e.t, cfg.Save())
 	return cfg
@@ -878,9 +879,9 @@ func TestLoginStatusTokenLogout(t *testing.T) {
 	cfg, err := config.LoadDir(e.dir)
 	require.NoError(t, err)
 	assert.Equal(t, e.api, cfg.Context)
-	require.Contains(t, cfg.Farms, e.host, "the first login adds the site")
-	assert.Equal(t, e.api, cfg.Farms[e.host][0].API)
-	assert.Equal(t, "//fake.test", cfg.Farms[e.host][0].Server)
+	require.NotNil(t, cfg.Farm(e.host), "the first login adds the site")
+	assert.Equal(t, e.api, cfg.Farm(e.host).Sites[0].API)
+	assert.Equal(t, "//fake.test", cfg.Farm(e.host).Sites[0].Server)
 
 	out, stderr, code := e.run("", "auth", "status")
 	require.Equal(t, 0, code, stderr)
@@ -1025,7 +1026,7 @@ func TestSite(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	cfg, err := config.LoadDir(e.dir)
 	require.NoError(t, err)
-	require.Contains(t, cfg.Logins, "other", "logins are stored under the site name")
+	require.True(t, cfg.HasLogin("other"), "logins are stored under the site name")
 	assert.Equal(t, "other", cfg.Context)
 	out, _, code = e.run("", "auth", "token", "--wiki", "o")
 	assert.Equal(t, 0, code)
@@ -1052,8 +1053,8 @@ func TestSite(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	assert.Contains(t, stderr, "Logged out of other")
 	cfg, _ = config.LoadDir(e.dir)
-	assert.NotContains(t, cfg.Farms, "other")
-	assert.NotContains(t, cfg.Logins, "other")
+	assert.Nil(t, cfg.Farm("other"))
+	assert.False(t, cfg.HasLogin("other"))
 
 	_, stderr, code = e.run("", "site", "add", "bad/name", e.base)
 	assert.Equal(t, 2, code)
@@ -1237,7 +1238,7 @@ func TestBotPassword(t *testing.T) {
 	assert.Contains(t, stderr, "Logged in to "+e.host+" as Jmnote")
 	cfg, err := config.LoadDir(e.dir)
 	require.NoError(t, err)
-	a := cfg.Logins[e.host].Users["Jmnote"]
+	a := cfg.Farm(e.host).Account("Jmnote")
 	require.NotNil(t, a)
 	assert.Equal(t, config.AuthBotPassword, a.Auth)
 	assert.Equal(t, "Jmnote@mw", a.BotName)
@@ -1272,7 +1273,7 @@ func TestBotPassword(t *testing.T) {
 	assert.Equal(t, before, e.wiki.botLogins)
 	require.Len(t, e.wiki.edits, 1)
 
-	cfg.Logins[e.host].Users["Jmnote"].BotPassword = "deleted"
+	cfg.Farm(e.host).Account("Jmnote").BotPassword = "deleted"
 	require.NoError(t, cfg.Save())
 	out, _, code = e.run("", "auth", "status")
 	assert.Equal(t, 1, code)
@@ -1286,8 +1287,8 @@ func TestBotPasswordFlag(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	cfg, err := config.LoadDir(e.dir)
 	require.NoError(t, err)
-	assert.Equal(t, config.AuthBotPassword, cfg.Logins[e.host].Users["Jmnote"].Auth)
-	assert.Equal(t, "Jmnote#mw", cfg.Logins[e.host].Users["Jmnote"].BotName)
+	assert.Equal(t, config.AuthBotPassword, cfg.Farm(e.host).Account("Jmnote").Auth)
+	assert.Equal(t, "Jmnote#mw", cfg.Farm(e.host).Account("Jmnote").BotName)
 
 	_, stderr, code = e.run("", "auth", "login", "--wiki", e.api, "--bot-password")
 	assert.Equal(t, 2, code)
@@ -1298,8 +1299,8 @@ func TestStatusEnvTokenForFarmSite(t *testing.T) {
 	e := newEnv(t)
 	t.Setenv("MW_TOKEN", goodToken)
 	cfg := &config.Config{Context: "handbook",
-		Farms:  map[string][]config.FarmSite{"docs": {{Host: e.host, Aliases: []string{"handbook"}, API: e.api}}},
-		Logins: map[string]*config.Login{}, Dir: e.dir}
+		Farms: []*config.Farm{{Name: "docs", Sites: []config.FarmSite{{Host: e.host, Aliases: []string{"handbook"}, API: e.api}}}},
+		Dir:   e.dir}
 	require.NoError(t, cfg.Save())
 	out, stderr, code := e.run("", "auth", "status", "--wiki", "handbook")
 	require.Equal(t, 0, code, stderr)
@@ -1309,7 +1310,7 @@ func TestStatusEnvTokenForFarmSite(t *testing.T) {
 
 func TestSiteAddRejectsFarmName(t *testing.T) {
 	e := newEnv(t)
-	cfg := &config.Config{Farms: map[string][]config.FarmSite{"wikimedia": nil}, Dir: e.dir}
+	cfg := &config.Config{Farms: []*config.Farm{{Name: "wikimedia"}}, Dir: e.dir}
 	require.NoError(t, cfg.Save())
 	_, stderr, code := e.run("", "site", "add", "wikimedia", "https://new.example.org/w/api.php")
 	require.Equal(t, 2, code)
@@ -1329,15 +1330,15 @@ func TestSiteAddRequiresExplicitFarmToShareExistingLogin(t *testing.T) {
 	assert.Contains(t, stderr, `use --farm "docs" to explicitly share its login`)
 	cfg, err := config.LoadDir(e.dir)
 	require.NoError(t, err)
-	require.Len(t, cfg.Farms["docs"], 1)
-	require.Contains(t, cfg.Logins, "docs")
+	require.Len(t, cfg.Farm("docs").Sites, 1)
+	require.True(t, cfg.HasLogin("docs"))
 
 	_, stderr, code = e.run("", "site", "add", "handbook", secondAPI, "--farm", "docs")
 	require.Equal(t, 0, code, stderr)
 	cfg, err = config.LoadDir(e.dir)
 	require.NoError(t, err)
-	require.Len(t, cfg.Farms["docs"], 2)
-	assert.Contains(t, cfg.Farms["docs"][1].Aliases, "handbook")
+	require.Len(t, cfg.Farm("docs").Sites, 2)
+	assert.Contains(t, cfg.Farm("docs").Sites[1].Aliases, "handbook")
 	out, stderr, code := e.run("", "auth", "token", "--wiki", "handbook")
 	require.Equal(t, 0, code, stderr)
 	assert.Equal(t, goodToken+"\n", out)
@@ -1347,11 +1348,11 @@ func TestSiteListAndRemoveDisambiguateSameHostAPIs(t *testing.T) {
 	e := newEnv(t)
 	firstAPI := e.base + "/one/api.php"
 	secondAPI := e.base + "/two/api.php"
-	cfg := &config.Config{Dir: e.dir, Context: secondAPI, Farms: map[string][]config.FarmSite{
-		"multi": {
+	cfg := &config.Config{Dir: e.dir, Context: secondAPI, Farms: []*config.Farm{
+		{Name: "multi", Sites: []config.FarmSite{
 			{Host: e.host, API: firstAPI},
 			{Host: e.host, API: secondAPI},
-		},
+		}},
 	}}
 	require.NoError(t, cfg.Save())
 
@@ -1368,24 +1369,24 @@ func TestSiteListAndRemoveDisambiguateSameHostAPIs(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	cfg, err := config.LoadDir(e.dir)
 	require.NoError(t, err)
-	require.Len(t, cfg.Farms["multi"], 1)
-	assert.Equal(t, secondAPI, cfg.Farms["multi"][0].API)
+	require.Len(t, cfg.Farm("multi").Sites, 1)
+	assert.Equal(t, secondAPI, cfg.Farm("multi").Sites[0].API)
 	assert.Equal(t, secondAPI, cfg.Context)
 
 	_, stderr, code = e.run("", "site", "remove", secondAPI)
 	require.Equal(t, 0, code, stderr)
 	cfg, err = config.LoadDir(e.dir)
 	require.NoError(t, err)
-	assert.Empty(t, cfg.Farms["multi"])
+	assert.Nil(t, cfg.Farm("multi"))
 	assert.Empty(t, cfg.Context)
 }
 
 func TestStatusUsesFarmAPIWhenSiteAliasConflicts(t *testing.T) {
 	e := newEnv(t)
-	cfg := &config.Config{Dir: e.dir, Farms: map[string][]config.FarmSite{
-		"other":     {{Host: "other.example.org", API: "https://other.example.org/api.php", Aliases: []string{"wikimedia"}}},
-		"wikimedia": {{Host: e.host, API: e.api}},
-	}, Logins: map[string]*config.Login{}}
+	cfg := &config.Config{Dir: e.dir, Farms: []*config.Farm{
+		{Name: "other", Sites: []config.FarmSite{{Host: "other.example.org", API: "https://other.example.org/api.php", Aliases: []string{"wikimedia"}}}},
+		{Name: "wikimedia", Sites: []config.FarmSite{{Host: e.host, API: e.api}}},
+	}}
 	cfg.Login("wikimedia", "Jmnote", &config.Account{Auth: config.AuthOAuth2, OAuthToken: goodToken})
 	require.NoError(t, cfg.Save())
 	out, stderr, code := e.run("", "auth", "status")
@@ -1396,24 +1397,24 @@ func TestStatusUsesFarmAPIWhenSiteAliasConflicts(t *testing.T) {
 
 func TestFirstLoginRejectsFarmNameCollision(t *testing.T) {
 	e := newEnv(t)
-	cfg := &config.Config{Dir: e.dir, Farms: map[string][]config.FarmSite{e.host: {{Host: "wiki.example.org"}}}}
+	cfg := &config.Config{Dir: e.dir, Farms: []*config.Farm{{Name: e.host, Sites: []config.FarmSite{{Host: "wiki.example.org"}}}}}
 	require.NoError(t, cfg.Save())
 	_, stderr, code := e.run(goodToken, "auth", "login", "--wiki", e.base, "--with-token")
 	require.Equal(t, 2, code, stderr)
 	assert.Contains(t, stderr, "conflicts with a farm name")
 	cfg, _ = config.LoadDir(e.dir)
-	assert.Equal(t, 1, len(cfg.Farms[e.host]))
-	assert.Equal(t, "wiki.example.org", cfg.Farms[e.host][0].Host)
+	assert.Equal(t, 1, len(cfg.Farm(e.host).Sites))
+	assert.Equal(t, "wiki.example.org", cfg.Farm(e.host).Sites[0].Host)
 }
 
 func TestFarmAliasAndAPISelectSameWikiAndPreserveDefault(t *testing.T) {
 	e := newEnv(t)
 	secondAPI := e.base + "/two/api.php"
-	cfg := &config.Config{Dir: e.dir, Farms: map[string][]config.FarmSite{
-		"multi": {
+	cfg := &config.Config{Dir: e.dir, Farms: []*config.Farm{
+		{Name: "multi", Sites: []config.FarmSite{
 			{Host: e.host, Aliases: []string{"first"}, API: e.api},
 			{Host: e.host, Aliases: []string{"second"}, API: secondAPI},
-		},
+		}},
 	}}
 	require.NoError(t, cfg.Save())
 	_, stderr, code := e.run("", "page", "view", "Main Page", "--wiki", "second")
@@ -1434,11 +1435,11 @@ func TestFarmAliasAndAPISelectSameWikiAndPreserveDefault(t *testing.T) {
 func TestAPILoginWithoutAliasPersistsResolvableDefault(t *testing.T) {
 	e := newEnv(t)
 	secondAPI := e.base + "/two/api.php"
-	cfg := &config.Config{Dir: e.dir, Farms: map[string][]config.FarmSite{
-		"multi": {
+	cfg := &config.Config{Dir: e.dir, Farms: []*config.Farm{
+		{Name: "multi", Sites: []config.FarmSite{
 			{Host: e.host, API: e.api},
 			{Host: e.host, API: secondAPI},
-		},
+		}},
 	}}
 	require.NoError(t, cfg.Save())
 	_, stderr, code := e.run(goodToken, "auth", "login", "--wiki", secondAPI, "--with-token")
@@ -1452,7 +1453,7 @@ func TestAPILoginWithoutAliasPersistsResolvableDefault(t *testing.T) {
 
 func TestSiteRemoveClearsAPIDefault(t *testing.T) {
 	e := newEnv(t)
-	cfg := &config.Config{Dir: e.dir, Context: e.api, Farms: map[string][]config.FarmSite{"docs": {{Host: e.host, API: e.api}}}}
+	cfg := &config.Config{Dir: e.dir, Context: e.api, Farms: []*config.Farm{{Name: "docs", Sites: []config.FarmSite{{Host: e.host, API: e.api}}}}}
 	require.NoError(t, cfg.Save())
 	_, stderr, code := e.run("", "site", "remove", "docs")
 	require.Equal(t, 0, code, stderr)
@@ -1481,11 +1482,11 @@ func TestOAuth1Login(t *testing.T) {
 	assert.Contains(t, stderr, "Logged in to "+e.host+" as Jmnote")
 	cfg, err := config.LoadDir(e.dir)
 	require.NoError(t, err)
-	a := cfg.Logins[e.host].Users["Jmnote"]
+	a := cfg.Farm(e.host).Account("Jmnote")
 	require.NotNil(t, a)
 	loaded := *a
 	loaded.CredentialRef = ""
-	assert.Equal(t, config.Account{Auth: config.AuthOAuth1, ConsumerKey: "ck", ConsumerSecret: "cs", AccessToken: "at", AccessSecret: "as"}, loaded)
+	assert.Equal(t, config.Account{Username: "Jmnote", Auth: config.AuthOAuth1, ConsumerKey: "ck", ConsumerSecret: "cs", AccessToken: "at", AccessSecret: "as"}, loaded)
 
 	out, stderr, code := e.run("", "auth", "status")
 	require.Equal(t, 0, code, stderr)
@@ -1505,7 +1506,7 @@ func TestOAuth1Login(t *testing.T) {
 	assert.Equal(t, 2, code)
 	assert.Contains(t, stderr, "only one of --oauth1 and --username")
 
-	cfg.Logins[e.host].Users["Jmnote"].ConsumerKey = "disabled"
+	cfg.Farm(e.host).Account("Jmnote").ConsumerKey = "disabled"
 	require.NoError(t, cfg.Save())
 	out, _, code = e.run("", "auth", "status")
 	assert.Equal(t, 1, code)
@@ -1828,7 +1829,7 @@ func TestPatternAPIURLFindsBuiltinLogin(t *testing.T) {
 	e := newEnv(t)
 	cfg, err := config.LoadDir(e.dir)
 	require.NoError(t, err)
-	cfg.Farms["mywiki"] = []config.FarmSite{{Host: "*.wikipedia.org", API: "https://{host}/api.php"}}
+	cfg.Farms = append(cfg.Farms, &config.Farm{Name: "mywiki", Sites: []config.FarmSite{{Host: "*.wikipedia.org", API: "https://{host}/api.php"}}})
 	cfg.Login("wikimedia", "Alice", &config.Account{Auth: config.AuthOAuth2, OAuthToken: "wm-token"})
 	require.NoError(t, cfg.Save())
 	out, stderr, code := e.run("", "auth", "token", "--wiki", "https://de.wikipedia.org/w/api.php")
@@ -1887,7 +1888,7 @@ func TestPasswordLoginTwoFactor(t *testing.T) {
 	_, stderr, code := e.run("", "auth", "login", "--wiki", e.api, "--username", "Jmnote")
 	require.Equal(t, 0, code, stderr)
 	cfg, _ := config.LoadDir(e.dir)
-	assert.Equal(t, config.AuthSession, cfg.Logins[e.host].Users["Jmnote"].Auth)
+	assert.Equal(t, config.AuthSession, cfg.Farm(e.host).Account("Jmnote").Auth)
 
 	_, stderr, code = e.run("", "auth", "login", "--wiki", e.api, "--username", "TwoFA")
 	assert.Equal(t, 2, code)
@@ -1927,7 +1928,7 @@ func TestLoginDomain(t *testing.T) {
 	_, stderr, code = e.run("", "auth", "login", "--wiki", e.api, "--username", "Jmnote@mw", "--domain", "corp")
 	require.Equal(t, 0, code, stderr)
 	cfg, _ := config.LoadDir(e.dir)
-	assert.Equal(t, "corp", cfg.Logins[e.host].Users["Jmnote"].Domain)
+	assert.Equal(t, "corp", cfg.Farm(e.host).Account("Jmnote").Domain)
 	_, stderr, code = e.run("", "page", "view", "Sandbox", "--wiki", e.api)
 	require.Equal(t, 0, code, stderr)
 	assert.Equal(t, []string{"corp", "corp"}, e.wiki.domains)

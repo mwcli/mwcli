@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,9 +25,9 @@ func TestLoginLogoutSwitchSave(t *testing.T) {
 	dir := t.TempDir()
 	c, err := LoadDir(dir)
 	require.NoError(t, err)
-	assert.Empty(t, c.Logins)
+	assert.Empty(t, c.LoginNames())
 
-	c.Farms["zeta"] = []FarmSite{{Host: "wiki.example.org", API: "https://wiki.example.org/api.php", Aliases: []string{"z"}}}
+	c.Farms = append(c.Farms, &Farm{Name: "zeta", Sites: []FarmSite{{Host: "wiki.example.org", API: "https://wiki.example.org/api.php", Aliases: []string{"z"}}}})
 	c.Login("zeta", "Alice", &Account{Auth: AuthOAuth2, OAuthToken: "t1"})
 	c.Login("zeta", "Bob", &Account{Auth: AuthSession, Cookies: map[string]string{"s": "v"}})
 	c.Login("wiki.example.com", "Carol", &Account{Auth: AuthBotPassword, BotName: "Carol@b", BotPassword: "p"})
@@ -38,18 +39,29 @@ func TestLoginLogoutSwitchSave(t *testing.T) {
 		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	}
 
+	raw, err := os.ReadFile(c.Path())
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "user: Bob", "non-first active user is written")
+	assert.NotContains(t, string(raw), "user: Carol", "first user is implicit when omitted")
+
 	c, err = LoadDir(dir)
 	require.NoError(t, err)
 	assert.Equal(t, "zeta", c.Context, "the first login sets the default; later ones keep it")
 	assert.Equal(t, []string{"wiki.example.com", "zeta"}, c.LoginNames())
-	assert.Equal(t, []string{"z"}, c.Farms["zeta"][0].Aliases)
+	// Farm list order is preserved (zeta stays before wiki.example.com).
+	require.Len(t, c.Farms, 2)
+	assert.Equal(t, "zeta", c.Farms[0].Name)
+	assert.Equal(t, "wiki.example.com", c.Farms[1].Name)
+	assert.Equal(t, []string{"z"}, c.Farm("zeta").Sites[0].Aliases)
 	user, a, ok := c.ActiveAccount("zeta")
 	require.True(t, ok)
 	assert.Equal(t, "Bob", user)
 	assert.Equal(t, map[string]string{"s": "v"}, a.Cookies)
-	assert.Equal(t, []string{"Bob", "Alice"}, c.Logins["zeta"].UserNames())
+	assert.Equal(t, []string{"Bob", "Alice"}, c.Farm("zeta").UserNames())
 
+	// Users list order is preserved across saves (users[0] stays Alice).
 	require.NoError(t, c.Switch("zeta", "Alice"))
+	assert.Empty(t, c.Farm("zeta").User, "switching to first user clears explicit user")
 	_, a, _ = c.ActiveAccount("zeta")
 	assert.Equal(t, "t1", a.OAuthToken)
 	assert.Error(t, c.Switch("zeta", "Nobody"))
@@ -60,7 +72,13 @@ func TestLoginLogoutSwitchSave(t *testing.T) {
 	next, err = c.Logout("zeta", "Bob")
 	require.NoError(t, err)
 	assert.Empty(t, next)
-	assert.NotContains(t, c.Logins, "zeta")
+	assert.False(t, c.HasLogin("zeta"))
+	require.NotNil(t, c.Farm("zeta"), "sites remain after logging out")
+	assert.Len(t, c.Farm("zeta").Sites, 1)
+
+	_, err = c.Logout("wiki.example.com", "Carol")
+	require.NoError(t, err)
+	assert.Nil(t, c.Farm("wiki.example.com"), "login-only farm is removed when empty")
 	_, err = c.Logout("zeta", "Bob")
 	assert.Error(t, err)
 }
@@ -94,6 +112,7 @@ func TestSaveStoresCredentialsInKeyring(t *testing.T) {
 	require.NoError(t, err)
 	ref := credentialRef("wiki.example.org", "Alice")
 	assert.NotContains(t, string(data), "private-token")
+	assert.Contains(t, string(data), "username: Alice")
 	assert.Contains(t, string(data), ref)
 
 	loaded, err := LoadDir(dir)
@@ -126,7 +145,7 @@ func TestInsecureStorageKeepsCredentialsInConfig(t *testing.T) {
 func TestLegacyPlaintextCredentialsStayInConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, configFile)
-	require.NoError(t, os.WriteFile(path, []byte("logins:\n  wiki.example.org:\n    user: Alice\n    users:\n      Alice:\n        auth: oauth2\n        oauth_token: legacy-token\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("farms:\n  - name: wiki.example.org\n    users:\n      - username: Jane Doe\n        auth: oauth2\n        oauth_token: legacy-token\n"), 0o600))
 
 	c, err := LoadDir(dir)
 	require.NoError(t, err)
@@ -137,7 +156,144 @@ func TestLegacyPlaintextCredentialsStayInConfig(t *testing.T) {
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
+	assert.Contains(t, string(data), "username: Jane Doe")
 	assert.Contains(t, string(data), "legacy-token")
 	assert.Contains(t, string(data), "insecure_storage: true")
 	assert.NotContains(t, string(data), "credential_ref")
+	assert.NotContains(t, string(data), "user: Jane Doe", "first user is implicit default")
+}
+
+func TestLoadDirHandlesNilFarmsAndAccounts(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte("farms:\n  -\n  - name: empty.example.org\n  - name: wikimedia\n    site: ko.wikipedia.org\n  - name: wiki.example.org\n    user: Alice\n    users:\n      -\n      - auth: oauth2\n  - name: partial.example.org\n    user: Alice\n    users:\n      -\n      - auth: oauth2\n      - username: Jane Doe\n        auth: oauth2\n        oauth_token: old-tok\n      - username: Bob\n        auth: oauth2\n        oauth_token: bob-tok\n      - username: Jane Doe\n        auth: oauth2\n        oauth_token: new-tok\n"), 0o600))
+
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	assert.Nil(t, c.Farm("empty.example.org"))
+	assert.Nil(t, c.Farm("wiki.example.org"))
+	require.NotNil(t, c.Farm("wikimedia"), "farm with explicit default site override stays")
+	assert.Equal(t, "ko.wikipedia.org", c.Farm("wikimedia").Site)
+	user, account, ok := c.ActiveAccount("wiki.example.org")
+	assert.False(t, ok)
+	assert.Empty(t, user)
+	assert.Nil(t, account)
+
+	require.NotNil(t, c.Farm("partial.example.org"))
+	assert.Equal(t, []string{"Jane Doe", "Bob"}, c.Farm("partial.example.org").UserNames())
+	user, account, ok = c.ActiveAccount("partial.example.org")
+	require.True(t, ok)
+	assert.Equal(t, "Jane Doe", user)
+	require.NotNil(t, account)
+	assert.Equal(t, "new-tok", account.OAuthToken)
+
+	require.NoError(t, c.Save())
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "  - name: partial.example.org\n    users:\n      - username: Jane Doe\n")
+	// Order of farms and users is preserved (wikimedia before partial, Jane Doe before Bob).
+	assert.Less(t, strings.Index(string(data), "name: wikimedia"), strings.Index(string(data), "name: partial.example.org"))
+	assert.Less(t, strings.Index(string(data), "username: Jane Doe"), strings.Index(string(data), "username: Bob"))
+
+	reloaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	assert.Nil(t, reloaded.Farm("empty.example.org"))
+	assert.Nil(t, reloaded.Farm("wiki.example.org"))
+	require.NotNil(t, reloaded.Farm("wikimedia"))
+	require.NotNil(t, reloaded.Farm("partial.example.org"))
+	assert.Equal(t, []string{"Jane Doe", "Bob"}, reloaded.Farm("partial.example.org").UserNames())
+	user, account, ok = reloaded.ActiveAccount("partial.example.org")
+	require.True(t, ok)
+	assert.Equal(t, "Jane Doe", user)
+	require.NotNil(t, account)
+	assert.Equal(t, "new-tok", account.OAuthToken)
+}
+
+func TestLoadDirRejectsInvalidOrDuplicateFarms(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{
+			name:    "missing name",
+			content: "farms:\n  - site: ko.wikipedia.org\n",
+			wantErr: "missing name",
+		},
+		{
+			name:    "invalid name",
+			content: "farms:\n  - name: bad/name\n    site: ko.wikipedia.org\n",
+			wantErr: "invalid farm name",
+		},
+		{
+			name:    "duplicate name case-insensitive",
+			content: "farms:\n  - name: Docs\n    sites:\n      - host: docs.example\n  - name: docs\n    sites:\n      - host: other.example\n",
+			wantErr: "duplicate farm",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, configFile), []byte(tc.content), 0o600))
+			_, err := LoadDir(dir)
+			assert.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+func TestActiveAccountPreservesMissingUserName(t *testing.T) {
+	c := &Config{
+		Farms: []*Farm{
+			{
+				Name:  "missing.example.org",
+				User:  "Alice",
+				Users: []*Account{},
+			},
+			{
+				Name:  "nil.example.org",
+				User:  "Alice",
+				Users: []*Account{nil},
+			},
+		},
+	}
+
+	for _, site := range []string{"missing.example.org", "nil.example.org"} {
+		user, account, ok := c.ActiveAccount(site)
+		assert.False(t, ok)
+		assert.Equal(t, "Alice", user)
+		assert.Nil(t, account)
+	}
+}
+
+func TestEnsureFarmCaseInsensitive(t *testing.T) {
+	dir := t.TempDir()
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+
+	first := c.EnsureFarm("Docs")
+	first.Sites = []FarmSite{{Host: "docs.example"}}
+	second := c.EnsureFarm("docs")
+	assert.Same(t, first, second)
+	assert.Len(t, c.Farms, 1)
+
+	c.Login("docs", "Alice", &Account{Auth: AuthOAuth2, OAuthToken: "tok"})
+	assert.Len(t, c.Farms, 1)
+	assert.True(t, c.HasLogin("docs"))
+	assert.True(t, c.HasLogin("Docs"))
+	user, account, ok := c.ActiveAccount("docs")
+	require.True(t, ok)
+	assert.Equal(t, "Alice", user)
+	assert.Equal(t, "tok", account.OAuthToken)
+	require.NoError(t, c.Switch("docs", "Alice"))
+
+	require.NoError(t, c.Save())
+	reloaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, reloaded.Farms, 1)
+	assert.Equal(t, "Docs", reloaded.Farms[0].Name)
+
+	_, err = reloaded.Logout("docs", "Alice")
+	require.NoError(t, err)
+	assert.False(t, reloaded.HasLogin("Docs"))
 }

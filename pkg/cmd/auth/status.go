@@ -78,13 +78,14 @@ func statusRun(ctx context.Context, f *cmdutil.Factory, opts *statusOptions) err
 		envToken = true
 	}
 	for _, site := range cfg.LoginNames() {
-		l := cfg.Logins[site]
+		l := cfg.Farm(site)
+		activeUser := l.ActiveUser()
 		for _, user := range l.UserNames() {
-			active := user == l.User
+			active := user == activeUser
 			if envToken && byHost[site] != nil {
 				active = false
 			}
-			add(entry{host: site, api: siteAPI(cfg, site), user: user, account: l.Users[user], active: active, source: cfg.Path()})
+			add(entry{host: site, api: siteAPI(cfg, site), user: user, account: l.Account(user), active: active, source: cfg.Path()})
 		}
 	}
 	if opts.wiki != "" {

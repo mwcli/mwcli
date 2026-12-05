@@ -40,7 +40,7 @@ func storedSite(cfg *config.Config, wiki string) (string, error) {
 		if err != nil {
 			return "", cmdutil.FlagErrorf("%v", err)
 		}
-		if _, ok := cfg.Logins[r.LoginKey]; !ok {
+		if !cfg.HasLogin(r.LoginKey) {
 			return "", fmt.Errorf("not logged in to %s", r.Name)
 		}
 		return r.LoginKey, nil
@@ -54,7 +54,7 @@ func storedSite(cfg *config.Config, wiki string) (string, error) {
 	}
 	if cfg.Context != "" {
 		if r, err := sites.Lookup(cfg, cfg.Context); err == nil {
-			if _, ok := cfg.Logins[r.LoginKey]; ok {
+			if cfg.HasLogin(r.LoginKey) {
 				return r.LoginKey, nil
 			}
 		}

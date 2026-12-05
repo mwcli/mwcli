@@ -34,7 +34,7 @@ func newCmdToken(f *cmdutil.Factory) *cobra.Command {
 			if user == "" {
 				user, a, _ = cfg.ActiveAccount(site)
 			} else {
-				a = cfg.Logins[site].Users[user]
+				a = cfg.Farm(site).Account(user)
 			}
 			if a == nil {
 				return fmt.Errorf("not logged in to %s account %s", site, user)

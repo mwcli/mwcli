@@ -68,7 +68,7 @@ For OAuth 1.0a, run `mw auth login --wiki <site> --oauth1 --web`. mw asks for th
 - `mw auth status` checks every stored account and shows its API, auth method, masked token or bot password (for OAuth 1.0a, the consumer token and the masked access token), which of edit, create, move, delete and protect it may do, and its rights. `-t` shows the whole token or password.
   - A token or password shows only its last 4 characters; one of 8 characters or fewer is masked entirely.
   - MediaWiki's OAuth 2 tokens are JWTs. When the token carries the claims, its client (first 8 characters of `aud`), issue date (`iat`) and OAuth grants (`scopes`) are shown too. They are decoded for display only, not verified.
-- `mw auth switch` changes the active account of a site; `mw auth logout` removes one; `mw auth token` prints an OAuth 2 token.
+- `mw auth switch` changes the active account of a site; `mw auth logout` removes one (when the active account is removed, the first remaining account in `users` list order becomes active); `mw auth token` prints an OAuth 2 token.
 - `MW_TOKEN` uses that access token instead of stored credentials, for scripts and CI.
 
 To check one page, including protection and blocks, ask the wiki with `mw api`. `"actions":{"edit":true}` means the edit would succeed; add `intestactionsdetail=full` to get the reasons when it would not:
