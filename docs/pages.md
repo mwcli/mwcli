@@ -81,6 +81,22 @@ mw user contribs Example --namespace 0 --json title --jq '.[].title' | sort -u
 
 The JSON fields are named as in the MediaWiki API (`list=usercontribs`): `revid`, `parentid`, `pageid`, `ns`, `title`, `timestamp`, `user`, `comment`, `size`, `sizediff`, `minor`, `new`, `top` and `tags`.
 
+## Logs
+
+`mw log list` lists the entries of the wiki's logs, newest first: time in UTC, type and action (such as `delete/restore`), who made the entry, the page it is about, details and the comment. Details are shown for moves (`→ New title`), blocks (`1 year (nocreate)`) and protections carried over by a move (`← Old title`). A value hidden on the wiki is shown as `(hidden)`. On a terminal the columns line up and long comments are shortened; in a pipe each line is the log ID, the time in ISO 8601, type/action, user, page, details and the full comment, separated by tabs.
+
+- `--type` takes a log type such as `delete`, `block`, `move` or `upload`, or a type and action such as `delete/restore`. The type `delete` also has restorations; `delete/delete` is deletions only. The wiki checks the types and actions it has.
+- `--user` is who made the entries and `--title` the page they are about. A user's blocks are entries about the user page: `--type block --title User:Example`.
+- `--namespace` (`-n`) keeps one namespace, `-L` sets how many entries (30 by default), and `--web` opens `Special:Log` with the same type, action, user and page. `Special:Log` has no namespace filter, so `--web` does not take `--namespace`.
+
+```sh
+mw log list --type delete/delete --title 'Old page'
+mw log list --type block --title User:Example
+mw log list --user Example -L 100
+```
+
+The JSON fields are named as in the MediaWiki API (`list=logevents`): `logid`, `type`, `action`, `title`, `ns`, `pageid`, `logpage`, `revid`, `user`, `timestamp`, `comment`, `params`, `tags`, `actionhidden`, `userhidden` and `commenthidden`. `params` is the type-specific details as the wiki gives them, and `null` when it gives none, such as for a hidden action. The `*hidden` fields tell a hidden value from an empty one.
+
 ## Comparing revisions
 
 `mw page diff` prints the changes between two revisions of wikitext as a unified diff, which tools such as `patch` and editors understand. A number is a revision ID; anything else is a page title, meaning its latest revision. `--follow-redirects` resolves title arguments through redirects.
