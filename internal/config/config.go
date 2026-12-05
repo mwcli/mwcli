@@ -205,14 +205,14 @@ func (c *Config) farmIndex(name string) int {
 		return -1
 	}
 	for i, f := range c.Farms {
-		if f != nil && f.Name == name {
+		if f != nil && strings.EqualFold(f.Name, name) {
 			return i
 		}
 	}
 	return -1
 }
 
-// Farm returns the farm named name, or nil if absent.
+// Farm returns the farm matching name case-insensitively, or nil if absent.
 func (c *Config) Farm(name string) *Farm {
 	if i := c.farmIndex(name); i >= 0 {
 		return c.Farms[i]
@@ -220,22 +220,9 @@ func (c *Config) Farm(name string) *Farm {
 	return nil
 }
 
-// FarmFold returns the farm matching name case-insensitively, or nil if absent.
-func (c *Config) FarmFold(name string) *Farm {
-	if c == nil || name == "" {
-		return nil
-	}
-	for _, f := range c.Farms {
-		if f != nil && strings.EqualFold(f.Name, name) {
-			return f
-		}
-	}
-	return nil
-}
-
 // EnsureFarm returns the farm matching name case-insensitively, appending a new entry if absent.
 func (c *Config) EnsureFarm(name string) *Farm {
-	if f := c.FarmFold(name); f != nil {
+	if f := c.Farm(name); f != nil {
 		return f
 	}
 	f := &Farm{Name: name}

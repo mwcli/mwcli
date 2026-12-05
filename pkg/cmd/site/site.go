@@ -499,7 +499,7 @@ func siteMatchesName(w config.FarmSite, name string) bool {
 }
 
 func configuredFarmName(cfg *config.Config, name string) (string, bool) {
-	if f := cfg.FarmFold(name); f != nil && len(f.Sites) > 0 {
+	if f := cfg.Farm(name); f != nil && len(f.Sites) > 0 {
 		return f.Name, true
 	}
 	return "", false

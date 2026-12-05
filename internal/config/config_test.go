@@ -277,9 +277,23 @@ func TestEnsureFarmCaseInsensitive(t *testing.T) {
 	assert.Same(t, first, second)
 	assert.Len(t, c.Farms, 1)
 
+	c.Login("docs", "Alice", &Account{Auth: AuthOAuth2, OAuthToken: "tok"})
+	assert.Len(t, c.Farms, 1)
+	assert.True(t, c.HasLogin("docs"))
+	assert.True(t, c.HasLogin("Docs"))
+	user, account, ok := c.ActiveAccount("docs")
+	require.True(t, ok)
+	assert.Equal(t, "Alice", user)
+	assert.Equal(t, "tok", account.OAuthToken)
+	require.NoError(t, c.Switch("docs", "Alice"))
+
 	require.NoError(t, c.Save())
 	reloaded, err := LoadDir(dir)
 	require.NoError(t, err)
 	require.Len(t, reloaded.Farms, 1)
 	assert.Equal(t, "Docs", reloaded.Farms[0].Name)
+
+	_, err = reloaded.Logout("docs", "Alice")
+	require.NoError(t, err)
+	assert.False(t, reloaded.HasLogin("Docs"))
 }

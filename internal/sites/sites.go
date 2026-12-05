@@ -103,7 +103,7 @@ func IsFarmName(cfg *config.Config, name string) bool {
 	if _, ok := builtinFarmName[strings.ToLower(name)]; ok {
 		return true
 	}
-	return cfg.FarmFold(name) != nil
+	return cfg.Farm(name) != nil
 }
 
 // IsBuiltinFarmName reports whether name is reserved for a built-in farm.
@@ -123,7 +123,7 @@ func builtinFarmByName(name string) (string, *config.Farm, bool) {
 
 // FarmAPI returns a registered validation API for a farm login key.
 func FarmAPI(cfg *config.Config, name string) string {
-	uf := cfg.FarmFold(name)
+	uf := cfg.Farm(name)
 	if uf != nil && len(uf.Sites) > 0 {
 		if w, ok := defaultFarmSite(uf.Site, uf.Sites); ok {
 			return farmSiteAPI(w)
