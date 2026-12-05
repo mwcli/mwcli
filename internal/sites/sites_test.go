@@ -10,8 +10,8 @@ import (
 
 func TestFarmLookupAndAPIIsolation(t *testing.T) {
 	cfg := &config.Config{
-		Farms: map[string]*config.Farm{
-			"docs": {Sites: []config.FarmSite{{Host: "wiki.example.org", Aliases: []string{"handbook"}, API: "https://wiki.example.org/docs/api.php"}}},
+		Farms: []*config.Farm{
+			{Name: "docs", Sites: []config.FarmSite{{Host: "wiki.example.org", Aliases: []string{"handbook"}, API: "https://wiki.example.org/docs/api.php"}}},
 		},
 	}
 	r, err := Lookup(cfg, "handbook")
@@ -39,22 +39,22 @@ func TestBuiltinFarmLoginKeyRequiresExactAPI(t *testing.T) {
 }
 
 func TestFarmNamesAreReserved(t *testing.T) {
-	cfg := &config.Config{Farms: map[string]*config.Farm{"custom": {}}}
+	cfg := &config.Config{Farms: []*config.Farm{{Name: "custom"}}}
 	assert.True(t, IsFarmName(cfg, "wikimedia"))
 	assert.True(t, IsFarmName(cfg, "custom"))
 	assert.False(t, IsFarmName(cfg, "standalone"))
 }
 
 func TestUnregisteredHostCannotSelectSameNamedFarm(t *testing.T) {
-	cfg := &config.Config{Farms: map[string]*config.Farm{"unrelated.example.org": {Sites: []config.FarmSite{{Host: "wiki.example.org"}}}}}
+	cfg := &config.Config{Farms: []*config.Farm{{Name: "unrelated.example.org", Sites: []config.FarmSite{{Host: "wiki.example.org"}}}}}
 	r, err := Lookup(cfg, "unrelated.example.org")
 	require.NoError(t, err)
 	assert.Equal(t, "api:https://unrelated.example.org/w/api.php", r.LoginKey)
 }
 
 func TestFarmAliasKeepsSelectedAPIIdentity(t *testing.T) {
-	cfg := &config.Config{Farms: map[string]*config.Farm{
-		"multi": {Sites: []config.FarmSite{
+	cfg := &config.Config{Farms: []*config.Farm{
+		{Name: "multi", Sites: []config.FarmSite{
 			{Host: "wiki.example.org", Aliases: []string{"first"}, API: "https://wiki.example.org/one/api.php"},
 			{Host: "wiki.example.org", Aliases: []string{"second"}, API: "https://wiki.example.org/two/api.php"},
 		}},
@@ -69,7 +69,7 @@ func TestFarmAliasKeepsSelectedAPIIdentity(t *testing.T) {
 
 func TestAPIURLDefaultDisambiguatesBuiltinHost(t *testing.T) {
 	api := "https://commons.wikimedia.org/other/api.php"
-	cfg := &config.Config{Farms: map[string]*config.Farm{"custom": {Sites: []config.FarmSite{{Host: "commons.wikimedia.org", API: api}}}}}
+	cfg := &config.Config{Farms: []*config.Farm{{Name: "custom", Sites: []config.FarmSite{{Host: "commons.wikimedia.org", API: api}}}}}
 	selected, err := ForAPI(cfg, api)
 	require.NoError(t, err)
 	cfg.Context = api
@@ -81,18 +81,22 @@ func TestAPIURLDefaultDisambiguatesBuiltinHost(t *testing.T) {
 }
 
 func TestFarmDefaultSiteSelection(t *testing.T) {
-	// Built-in wikimedia farm defaults to en.wikipedia.org, and foundation keeps its own alias.
-	assert.Equal(t, "https://en.wikipedia.org/w/api.php", FarmAPI(nil, "wikimedia"))
+	// Built-in wikimedia farm defaults to foundation.wikimedia.org; wikipedia and foundation keep their aliases.
+	assert.Equal(t, "https://foundation.wikimedia.org/w/api.php", FarmAPI(nil, "wikimedia"))
 	r, err := Lookup(nil, "wikimedia")
 	require.NoError(t, err)
-	assert.Equal(t, Resolved{Name: "en.wikipedia.org", LoginKey: "wikimedia", Site: &config.Site{API: "https://en.wikipedia.org/w/api.php", Aliases: []string{"wikipedia.org", "wikipedia", "enwiki"}}, Kind: BuiltIn}, r)
+	assert.Equal(t, Resolved{Name: "foundation.wikimedia.org", LoginKey: "wikimedia", Site: &config.Site{API: "https://foundation.wikimedia.org/w/api.php", Aliases: []string{"foundation"}}, Kind: BuiltIn}, r)
+	r, err = Lookup(nil, "wikipedia")
+	require.NoError(t, err)
+	assert.Equal(t, "https://en.wikipedia.org/w/api.php", r.Site.API)
 	r, err = Lookup(nil, "foundation")
 	require.NoError(t, err)
 	assert.Equal(t, Resolved{Name: "foundation.wikimedia.org", LoginKey: "wikimedia", Site: &config.Site{API: "https://foundation.wikimedia.org/w/api.php", Aliases: []string{"foundation"}}, Kind: BuiltIn}, r)
 
 	// Explicit site overrides the default on a user farm (by alias or host) and falls back to first non-pattern site.
-	cfg := &config.Config{Farms: map[string]*config.Farm{
-		"docs": {
+	cfg := &config.Config{Farms: []*config.Farm{
+		{
+			Name: "docs",
 			Site: "handbook",
 			Sites: []config.FarmSite{
 				{Host: "*.docs.example", API: "https://{host}/api.php"},
@@ -100,7 +104,8 @@ func TestFarmDefaultSiteSelection(t *testing.T) {
 				{Host: "wiki.example.org", Aliases: []string{"handbook"}, API: "https://wiki.example.org/docs/api.php"},
 			},
 		},
-		"wikimedia": {
+		{
+			Name: "wikimedia",
 			Site: "kowiki",
 		},
 	}}
@@ -109,7 +114,7 @@ func TestFarmDefaultSiteSelection(t *testing.T) {
 	assert.Equal(t, "https://wiki.example.org/docs/api.php", r.Site.API)
 	assert.Equal(t, "https://wiki.example.org/docs/api.php", FarmAPI(cfg, "docs"))
 
-	cfg.Farms["docs"].Site = ""
+	cfg.Farm("docs").Site = ""
 	r, err = Lookup(cfg, "docs")
 	require.NoError(t, err)
 	assert.Equal(t, "https://docs.example/w/api.php", r.Site.API)
@@ -122,7 +127,7 @@ func TestFarmDefaultSiteSelection(t *testing.T) {
 	assert.Equal(t, "https://ko.wikipedia.org/w/api.php", r.Site.API)
 	assert.Equal(t, "https://ko.wikipedia.org/w/api.php", FarmAPI(cfg, "wikimedia"))
 
-	cfg.Farms["wikimedia"].Site = "fr.wikipedia.org"
+	cfg.Farm("wikimedia").Site = "fr.wikipedia.org"
 	r, err = Lookup(cfg, "wikimedia")
 	require.NoError(t, err)
 	assert.Equal(t, "fr.wikipedia.org", r.Name)

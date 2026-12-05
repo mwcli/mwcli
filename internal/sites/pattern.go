@@ -49,15 +49,17 @@ type patternEntry struct {
 }
 
 // patterns lists the host patterns of the user's farms, then of the built-in
-// ones, each in name order, which is the order they are tried in.
+// ones, each in config order, which is the order they are tried in.
 func patterns(cfg *config.Config) []patternEntry {
 	var out []patternEntry
-	add := func(farms map[string]*config.Farm, kind Kind) {
-		names := sortedFarmNames(farms)
-		for _, n := range names {
-			for _, w := range farms[n].Sites {
+	add := func(farms []*config.Farm, kind Kind) {
+		for _, f := range farms {
+			if f == nil {
+				continue
+			}
+			for _, w := range f.Sites {
 				if IsPattern(w.Host) && CheckPattern(w.Host) == nil {
-					out = append(out, patternEntry{farm: n, entry: w, kind: kind})
+					out = append(out, patternEntry{farm: f.Name, entry: w, kind: kind})
 				}
 			}
 		}
@@ -104,11 +106,14 @@ func checkPatterns(cfg *config.Config) error {
 	if cfg == nil {
 		return nil
 	}
-	for _, farm := range sortedFarmNames(cfg.Farms) {
-		for _, w := range cfg.Farms[farm].Sites {
+	for _, f := range cfg.Farms {
+		if f == nil {
+			continue
+		}
+		for _, w := range f.Sites {
 			if strings.Contains(w.Host, "*") {
 				if err := CheckPattern(w.Host); err != nil {
-					return fmt.Errorf("farm %s in %s: %w", farm, cfg.Path(), err)
+					return fmt.Errorf("farm %s in %s: %w", f.Name, cfg.Path(), err)
 				}
 			}
 		}

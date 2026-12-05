@@ -159,11 +159,7 @@ func loginRun(ctx context.Context, f *cmdutil.Factory, opts *loginOptions) error
 		if err != nil {
 			return err
 		}
-		f := cfg.Farms[t.Name]
-		if f == nil {
-			f = &config.Farm{}
-			cfg.Farms[t.Name] = f
-		}
+		f := cfg.EnsureFarm(t.Name)
 		f.Sites = []config.FarmSite{{Host: hostFromAPI(site.API), API: site.API, Aliases: site.Aliases, Server: site.Server, Script: site.Script, ArticlePath: site.ArticlePath}}
 		t = cmdutil.Target{Name: t.Name, LoginKey: t.Name, API: site.API, Site: site, Kind: sites.Added}
 		// The site is saved with the login, so it is reported only then.

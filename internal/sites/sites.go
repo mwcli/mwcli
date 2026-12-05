@@ -15,9 +15,9 @@ import (
 //go:embed builtin.yml
 var builtinYAML []byte
 
-var builtinFarms = func() map[string]*config.Farm {
+var builtinFarms = func() []*config.Farm {
 	var f struct {
-		Farms map[string]*config.Farm `yaml:"farms"`
+		Farms []*config.Farm `yaml:"farms"`
 	}
 	if err := yaml.Unmarshal(builtinYAML, &f); err != nil {
 		panic("builtin.yml: " + err.Error())
@@ -43,7 +43,7 @@ var builtin = func() map[string]*config.Site {
 
 var builtinFarm = func() map[string]string {
 	m := map[string]string{}
-	for farm, f := range builtinFarms {
+	for _, f := range builtinFarms {
 		if f == nil {
 			continue
 		}
@@ -51,7 +51,7 @@ var builtinFarm = func() map[string]string {
 			if IsPattern(wiki.Host) {
 				continue
 			}
-			m[farmSiteAPI(wiki)] = farm
+			m[farmSiteAPI(wiki)] = f.Name
 		}
 	}
 	return m
@@ -103,15 +103,7 @@ func IsFarmName(cfg *config.Config, name string) bool {
 	if _, ok := builtinFarmName[strings.ToLower(name)]; ok {
 		return true
 	}
-	if cfg == nil {
-		return false
-	}
-	for farm, f := range cfg.Farms {
-		if f != nil && strings.EqualFold(farm, name) {
-			return true
-		}
-	}
-	return false
+	return cfg.FarmFold(name) != nil
 }
 
 // IsBuiltinFarmName reports whether name is reserved for a built-in farm.
@@ -121,9 +113,9 @@ func IsBuiltinFarmName(name string) bool {
 }
 
 func builtinFarmByName(name string) (string, *config.Farm, bool) {
-	for farm, f := range builtinFarms {
-		if f != nil && strings.EqualFold(farm, name) {
-			return farm, f, true
+	for _, f := range builtinFarms {
+		if f != nil && strings.EqualFold(f.Name, name) {
+			return f.Name, f, true
 		}
 	}
 	return "", nil, false
@@ -131,18 +123,10 @@ func builtinFarmByName(name string) (string, *config.Farm, bool) {
 
 // FarmAPI returns a registered validation API for a farm login key.
 func FarmAPI(cfg *config.Config, name string) string {
-	var uf *config.Farm
-	if cfg != nil {
-		for farm, f := range cfg.Farms {
-			if f != nil && strings.EqualFold(farm, name) {
-				uf = f
-				if len(f.Sites) > 0 {
-					if w, ok := defaultFarmSite(f.Site, f.Sites); ok {
-						return farmSiteAPI(w)
-					}
-				}
-				break
-			}
+	uf := cfg.FarmFold(name)
+	if uf != nil && len(uf.Sites) > 0 {
+		if w, ok := defaultFarmSite(uf.Site, uf.Sites); ok {
+			return farmSiteAPI(w)
 		}
 	}
 	if _, bf, ok := builtinFarmByName(name); ok {
@@ -159,8 +143,10 @@ func FarmAPI(cfg *config.Config, name string) string {
 
 var builtinFarmName = func() map[string]struct{} {
 	m := map[string]struct{}{}
-	for farm := range builtinFarms {
-		m[strings.ToLower(farm)] = struct{}{}
+	for _, f := range builtinFarms {
+		if f != nil && f.Name != "" {
+			m[strings.ToLower(f.Name)] = struct{}{}
+		}
 	}
 	return m
 }()
@@ -192,7 +178,7 @@ func resolved(cfg *config.Config, name string, site *config.Site, kind Kind) Res
 		return Resolved{Name: name, LoginKey: key, Site: site, Kind: kind}
 	}
 	if cfg != nil {
-		for farm, f := range cfg.Farms {
+		for _, f := range cfg.Farms {
 			if f == nil {
 				continue
 			}
@@ -201,7 +187,7 @@ func resolved(cfg *config.Config, name string, site *config.Site, kind Kind) Res
 					continue
 				}
 				if farmSiteAPI(wiki) == site.API {
-					key = farm
+					key = f.Name
 				}
 			}
 		}
@@ -263,23 +249,27 @@ func ForAPI(cfg *config.Config, api string) (Resolved, error) {
 	if err != nil {
 		return Resolved{}, err
 	}
-	for _, farm := range sortedFarmNames(cfg.Farms) {
-		f := cfg.Farms[farm]
-		for _, wiki := range f.Sites {
-			if IsPattern(wiki.Host) {
+	if cfg != nil {
+		for _, f := range cfg.Farms {
+			if f == nil {
 				continue
 			}
-			endpoint := farmSiteAPI(wiki)
-			if endpoint == api {
-				name := strings.ToLower(wiki.Host)
-				if farmHasHost(f.Sites, wiki.Host) {
-					if len(wiki.Aliases) > 0 {
-						name = wiki.Aliases[0]
-					} else {
-						name = endpoint
-					}
+			for _, wiki := range f.Sites {
+				if IsPattern(wiki.Host) {
+					continue
 				}
-				return Resolved{Name: name, LoginKey: farm, Site: &config.Site{API: endpoint, Aliases: wiki.Aliases}, Kind: Added}, nil
+				endpoint := farmSiteAPI(wiki)
+				if endpoint == api {
+					name := strings.ToLower(wiki.Host)
+					if farmHasHost(f.Sites, wiki.Host) {
+						if len(wiki.Aliases) > 0 {
+							name = wiki.Aliases[0]
+						} else {
+							name = endpoint
+						}
+					}
+					return Resolved{Name: name, LoginKey: f.Name, Site: &config.Site{API: endpoint, Aliases: wiki.Aliases}, Kind: Added}, nil
+				}
 			}
 		}
 	}
@@ -306,17 +296,6 @@ func farmHasHost(wikis []config.FarmSite, host string) bool {
 		}
 	}
 	return count > 1
-}
-
-func sortedFarmNames(farms map[string]*config.Farm) []string {
-	names := make([]string, 0, len(farms))
-	for name, f := range farms {
-		if f != nil {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	return names
 }
 
 func byAlias(m map[string]*config.Site, name string, kind Kind) (Resolved, bool) {
@@ -358,8 +337,11 @@ func byFarm(cfg *config.Config, name string) (Resolved, bool) {
 	if cfg == nil {
 		return Resolved{}, false
 	}
-	for _, farm := range sortedFarmNames(cfg.Farms) {
-		for _, wiki := range cfg.Farms[farm].Sites {
+	for _, f := range cfg.Farms {
+		if f == nil {
+			continue
+		}
+		for _, wiki := range f.Sites {
 			if IsPattern(wiki.Host) {
 				continue
 			}
@@ -368,21 +350,20 @@ func byFarm(cfg *config.Config, name string) (Resolved, bool) {
 				matched = matched || strings.EqualFold(name, alias)
 			}
 			if matched {
-				return Resolved{Name: name, LoginKey: farm, Site: farmSite(wiki), Kind: Added}, true
+				return Resolved{Name: name, LoginKey: f.Name, Site: farmSite(wiki), Kind: Added}, true
 			}
 		}
 	}
 	if !strings.Contains(name, ".") {
-		for _, farm := range sortedFarmNames(cfg.Farms) {
-			if !strings.EqualFold(name, farm) {
+		for _, f := range cfg.Farms {
+			if f == nil || !strings.EqualFold(name, f.Name) {
 				continue
 			}
-			f := cfg.Farms[farm]
 			if len(f.Sites) > 0 {
 				if w, ok := defaultFarmSite(f.Site, f.Sites); ok {
-					return Resolved{Name: name, LoginKey: farm, Site: farmSite(w), Kind: Added}, true
+					return Resolved{Name: name, LoginKey: f.Name, Site: farmSite(w), Kind: Added}, true
 				}
-			} else if bfName, bf, ok := builtinFarmByName(farm); ok && f.Site != "" {
+			} else if bfName, bf, ok := builtinFarmByName(f.Name); ok && f.Site != "" {
 				if w, ok := defaultFarmSite(f.Site, bf.Sites); ok {
 					return Resolved{Name: strings.ToLower(w.Host), LoginKey: bfName, Site: farmSite(w), Kind: BuiltIn}, true
 				}

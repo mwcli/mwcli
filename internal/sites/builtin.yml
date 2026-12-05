@@ -3,36 +3,36 @@
 # is a pattern for one more label in front, such as ko.wikipedia.org; its api
 # may use {host}. Wikis named exactly come first, for their aliases.
 farms:
-  memoryalpha:
+  - name: memoryalpha
     sites:
       - host: memory-alpha.fandom.com
         aliases: [memoryalpha]
-  mozilla:
+  - name: mozilla
     sites:
       - host: wiki.mozilla.org
         aliases: [mozilla, mozillawiki]
         api: https://wiki.mozilla.org/api.php
-  shoutwiki:
+  - name: shoutwiki
     sites:
       - host: www.shoutwiki.com
         aliases: [shout, shoutwiki]
         api: https://www.shoutwiki.com/w/api.php
-  tmbw:
+  - name: tmbw
     sites:
       - host: tmbw.net
         aliases: [tmbw]
         api: https://tmbw.net/wiki/api.php
-  uncyclopedia:
+  - name: uncyclopedia
     sites:
       - host: en.uncyclopedia.co
         aliases: [uncyclopedia]
-  wikihow:
+  - name: wikihow
     sites:
       - host: www.wikihow.com
         aliases: [wikihow]
         api: https://www.wikihow.com/api.php
-  wikimedia:
-    site: en.wikipedia.org
+  - name: wikimedia
+    site: foundation.wikimedia.org
     sites:
       - host: commons.wikimedia.org
         aliases: [commons]

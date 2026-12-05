@@ -55,13 +55,13 @@ mw
 ```yaml
 context: wikipedia
 farms:
-  wikimedia:
+  - name: wikimedia
     site: ko.wikipedia.org
     users:
       - username: Jane Doe
         auth: oauth2
         credential_ref: ...
-  docs:
+  - name: docs
     site: handbook
     sites:
       - host: wiki.example.org
@@ -80,7 +80,7 @@ farms:
         credential_ref: ...
 ```
 
-`context` names the default site, farm alias, host or API URL. Each `farms` entry groups a farm's wiki endpoints (`sites`) and stored accounts (`users`). An endpoint uses `host`, optional `aliases` and optional `api`. When omitted, `api` defaults to `https://<host>/w/api.php`. A `host` such as `*.example.org` is a pattern whose `api` may use `{host}`; see [Host patterns](wikis.md#host-patterns). `site` names the farm's default site (host, alias or API URL); when omitted, the first non-pattern entry in `sites` is the default. `user` names the farm's active account; when omitted, the first account in `users` is active. Every wiki in a farm shares its accounts. Account-password logins use `auth: session` and store `cookies`. See [Authentication](auth.md) for credential storage details.
+`context` names the default site, farm alias, host or API URL. `farms` is an ordered list of farms, checked in listed order. Each entry groups a farm's wiki endpoints (`sites`) and stored accounts (`users`). An endpoint uses `host`, optional `aliases` and optional `api`. When omitted, `api` defaults to `https://<host>/w/api.php`. A `host` such as `*.example.org` is a pattern whose `api` may use `{host}`; see [Host patterns](wikis.md#host-patterns). `site` names the farm's default site (host, alias or API URL); when omitted, the first non-pattern entry in `sites` is the default. `user` names the farm's active account; when omitted, the first account in `users` is active. Every wiki in a farm shares its accounts. Account-password logins use `auth: session` and store `cookies`. See [Authentication](auth.md) for credential storage details.
 
 ## Exit status
 
