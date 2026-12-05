@@ -18,6 +18,7 @@ func NewCmdUser(f *cmdutil.Factory) *cobra.Command {
 		Short: "Look at wiki users",
 	}
 	cmd.AddCommand(newCmdContribs(f))
+	cmd.AddCommand(newCmdView(f))
 	return cmd
 }
 
