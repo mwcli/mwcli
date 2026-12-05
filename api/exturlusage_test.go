@@ -15,10 +15,19 @@ import (
 
 func TestListPagesExternalLink(t *testing.T) {
 	var seen []url.Values
+	paraminfo := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
-		seen = append(seen, r.Form)
 		w.Header().Set("Content-Type", "application/json")
+		if r.Form.Get("action") == "paraminfo" {
+			paraminfo++
+			_ = json.NewEncoder(w).Encode(map[string]any{"paraminfo": map[string]any{"modules": []any{map[string]any{"parameters": []any{
+				map[string]any{"name": "query", "type": "string"},
+				map[string]any{"name": "protocol", "type": []string{"", "http", "https", "mailto", "tel"}},
+			}}}}})
+			return
+		}
+		seen = append(seen, r.Form)
 		// Each page has two matching links, given in separate rows.
 		all := []any{
 			map[string]any{"pageid": 1, "ns": 0, "title": "A"},
@@ -49,6 +58,7 @@ func TestListPagesExternalLink(t *testing.T) {
 	assert.Equal(t, "*.example.org/docs", first.Get("euquery"))
 	assert.False(t, first.Has("euprotocol"), "without a scheme the wiki searches http and https")
 	assert.Equal(t, "ids|title", first.Get("euprop"))
+	assert.Zero(t, paraminfo, "a query with no colon needs no protocols")
 
 	seen = nil
 	pages, err = c.ListPages(ctx, ListOptions{Source: ExternalLink, Value: "HTTPS://example.org/a b", Limit: 2})
@@ -59,13 +69,25 @@ func TestListPagesExternalLink(t *testing.T) {
 	assert.Equal(t, "example.org/a b", seen[0].Get("euquery"))
 
 	ns := 4
-	seen = nil
-	_, err = c.ListPages(ctx, ListOptions{Source: ExternalLink, Value: "mailto:a@example.org", Namespace: &ns, Limit: 1})
-	require.NoError(t, err)
-	assert.Equal(t, "mailto:a@example.org", seen[0].Get("euquery"), "only scheme:// is split off")
-	assert.Equal(t, "4", seen[0].Get("eunamespace"))
+	for _, c2 := range []struct{ value, protocol, query string }{
+		{"mailto:a@example.org", "mailto", "a@example.org"},
+		{"Tel:+1-555-0100", "tel", "+1-555-0100"},
+		{"example.org:8080/wiki", "", "example.org:8080/wiki"},
+		{"*.example.org:8080", "", "*.example.org:8080"},
+	} {
+		seen = nil
+		_, err = c.ListPages(ctx, ListOptions{Source: ExternalLink, Value: c2.value, Namespace: &ns, Limit: 1})
+		require.NoError(t, err, c2.value)
+		assert.Equal(t, c2.protocol, seen[0].Get("euprotocol"), c2.value)
+		assert.Equal(t, c2.query, seen[0].Get("euquery"), c2.value)
+		assert.Equal(t, "4", seen[0].Get("eunamespace"))
+	}
 
-	for _, v := range []string{"", " ", "https://"} {
+	seen = nil
+	_, err = c.ListPages(ctx, ListOptions{Source: ExternalLink, Value: "foo://example.org", Limit: 1})
+	assert.ErrorContains(t, err, `the wiki has no external links with protocol "foo"; it has http, https, mailto, tel`)
+	assert.Empty(t, seen, "an unknown protocol is not searched as http and https")
+	for _, v := range []string{"", " ", "https://", "mailto:"} {
 		_, err = c.ListPages(ctx, ListOptions{Source: ExternalLink, Value: v, Limit: 1})
 		assert.Error(t, err, v)
 	}

@@ -316,6 +316,10 @@ func (w *fakeWiki) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		send(map[string]any{"query": map[string]any{"users": []any{map[string]any{"name": name, "missing": true}}}})
+	case p("action") == "paraminfo" && p("modules") == "query+exturlusage":
+		send(map[string]any{"paraminfo": map[string]any{"modules": []any{map[string]any{"parameters": []any{
+			map[string]any{"name": "protocol", "type": []string{"", "http", "https", "mailto"}},
+		}}}}})
 	case p("list") == "exturlusage":
 		w.lists = append(w.lists, r.Form)
 		send(map[string]any{"query": map[string]any{"exturlusage": []any{
@@ -3140,6 +3144,12 @@ func TestPageListExternalLink(t *testing.T) {
 	assert.Equal(t, "*.example.org/docs", q.Get("euquery"))
 	assert.Equal(t, "0", q.Get("eunamespace"))
 
+	e.wiki.lists = nil
+	_, stderr, code = e.run("", "page", "list", "--wiki", e.api, "--external-link", "mailto:a@example.org")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "mailto", e.wiki.lists[0].Get("euprotocol"))
+	assert.Equal(t, "a@example.org", e.wiki.lists[0].Get("euquery"))
+
 	out, stderr, code = e.run("", "page", "list", "--wiki", e.api, "--external-link", "example.org", "--json", "title,pageid,ns")
 	require.Equal(t, 0, code, stderr)
 	assert.JSONEq(t, `[{"title":"Ext A","pageid":21,"ns":0},{"title":"Ext B","pageid":22,"ns":0}]`, out)
@@ -3157,5 +3167,14 @@ func TestPageListExternalLink(t *testing.T) {
 		_, stderr, code := e.run("", append([]string{"page", "list", "--wiki", e.api}, c.args...)...)
 		assert.Equal(t, 2, code, c.args)
 		assert.Contains(t, stderr, c.want, c.args)
+	}
+	// These need the protocols of the wiki, so they fail after asking it.
+	for _, c := range []struct{ value, want string }{
+		{"mailto:", "empty external link query"},
+		{"foo://example.org", `no external links with protocol "foo"`},
+	} {
+		_, stderr, code := e.run("", "page", "list", "--wiki", e.api, "--external-link", c.value)
+		assert.Equal(t, 1, code, c.value)
+		assert.Contains(t, stderr, c.want, c.value)
 	}
 }

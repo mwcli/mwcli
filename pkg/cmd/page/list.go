@@ -128,8 +128,9 @@ func newCmdList(f *cmdutil.Factory) *cobra.Command {
 			as Help:, which picks that namespace.
 
 			--external-link lists the pages that link to a URL, each page once. A URL
-			with a scheme, such as https://example.org/docs, matches that scheme only;
-			without one, http and https both match. *.example.org takes in its
+			that starts with a protocol of the wiki, such as https://example.org/docs
+			or mailto:a@example.org, matches that protocol only; without one, http and
+			https both match, and a scheme:// the wiki does not have is an error. *.example.org takes in its
 			subdomains, and a path matches the links that start with it. To see the
 			matching links themselves, use
 			mw api action=query list=exturlusage euquery=URL euprop='title|url'.

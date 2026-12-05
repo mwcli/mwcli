@@ -30,7 +30,7 @@ mw page view 'Alias' --follow-redirects
 | `--links-to TITLE` | pages that link to `TITLE` | `list=backlinks` |
 | `--embeds TITLE` | pages that transclude `TITLE`, such as a template | `list=embeddedin` |
 | `--redirects-to TITLE` | pages that redirect to `TITLE` | `prop=redirects` |
-| `--external-link URL` | pages that link to the external `URL`, each page once; `https://example.org` matches that scheme only, `example.org` matches http and https, `*.example.org` takes in subdomains, and a path matches links that start with it | `list=exturlusage` |
+| `--external-link URL` | pages that link to the external `URL`, each page once; a URL that starts with a protocol of the wiki, such as `https://example.org` or `mailto:a@example.org`, matches that protocol only, `example.org` matches http and https, a `scheme://` the wiki does not have is an error, `*.example.org` takes in subdomains, and a path matches links that start with it | `list=exturlusage` |
 
 `--filter-redirects all|redirects|nonredirects` (`all` by default) filters redirects with `--prefix`, `--links-to`, `--embeds` or no source. With `--links-to`, `--follow-redirects` also lists pages that link to `TITLE` through redirects.
 

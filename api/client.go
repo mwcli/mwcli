@@ -925,9 +925,10 @@ const (
 	// RedirectsTo lists the pages that redirect to a title.
 	RedirectsTo
 	// ExternalLink lists the pages that link to an external URL
-	// (list=exturlusage), each once. A URL such as https://example.org/a
-	// searches that protocol; without one, the wiki searches http and https.
-	// The URL may start with *. for subdomains.
+	// (list=exturlusage), each once. A URL that starts with a protocol of the
+	// wiki, such as https://example.org/a or mailto:a@example.org, searches
+	// that protocol; without one, the wiki searches http and https. The URL
+	// may start with *. for subdomains.
 	ExternalLink
 )
 
@@ -1008,13 +1009,15 @@ func (c *Client) ListPages(ctx context.Context, opts ListOptions) ([]PageRef, er
 	case EmbeddedIn:
 		base.Set("eititle", opts.Value)
 	case ExternalLink:
-		query := strings.TrimSpace(opts.Value)
-		if scheme, rest, ok := strings.Cut(query, "://"); ok && validScheme(scheme) {
-			base.Set("euprotocol", strings.ToLower(scheme))
-			query = rest
+		protocol, query, err := c.splitProtocol(ctx, strings.TrimSpace(opts.Value))
+		if err != nil {
+			return nil, err
 		}
 		if query == "" {
 			return nil, fmt.Errorf("empty external link query %q", opts.Value)
+		}
+		if protocol != "" {
+			base.Set("euprotocol", protocol)
 		}
 		base.Set("euquery", query)
 		base.Set("euprop", "ids|title")
@@ -1113,20 +1116,73 @@ func (c *Client) ListPages(ctx context.Context, opts ListOptions) ([]PageRef, er
 	return pages, nil
 }
 
-// validScheme reports whether s can be a URL scheme, such as https.
-func validScheme(s string) bool {
-	if s == "" || !isASCIILetter(s[0]) {
-		return false
+// splitProtocol splits an external link query into a protocol of the wiki
+// and the rest, as list=exturlusage takes them: https://example.org gives
+// https and example.org, mailto:a@example.org gives mailto and a@example.org.
+// A query with no protocol, such as example.org or example.org:8080/a, is
+// returned as it is. A scheme:// that is not a protocol of the wiki is an
+// error, as the wiki would search http and https for the whole text.
+func (c *Client) splitProtocol(ctx context.Context, query string) (string, string, error) {
+	scheme, rest, ok := strings.Cut(query, ":")
+	if !ok {
+		return "", query, nil
 	}
-	for i := 1; i < len(s); i++ {
-		if b := s[i]; !isASCIILetter(b) && !('0' <= b && b <= '9') && b != '+' && b != '-' && b != '.' {
-			return false
+	protocols, err := c.linkProtocols(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	scheme = strings.ToLower(scheme)
+	for _, p := range protocols {
+		if p != "" && p == scheme {
+			return scheme, strings.TrimPrefix(rest, "//"), nil
 		}
 	}
-	return true
+	if strings.HasPrefix(rest, "//") {
+		return "", "", fmt.Errorf("the wiki has no external links with protocol %q; it has %s", scheme, strings.Join(nonEmpty(protocols), ", "))
+	}
+	return "", query, nil
 }
 
-func isASCIILetter(b byte) bool { return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' }
+// linkProtocols returns the protocols list=exturlusage takes on the wiki.
+func (c *Client) linkProtocols(ctx context.Context) ([]string, error) {
+	var result struct {
+		ParamInfo struct {
+			Modules []struct {
+				Parameters []struct {
+					Name string          `json:"name"`
+					Type json.RawMessage `json:"type"`
+				} `json:"parameters"`
+			} `json:"modules"`
+		} `json:"paraminfo"`
+	}
+	params := url.Values{"action": {"paraminfo"}, "modules": {"query+exturlusage"}}
+	if err := c.request(ctx, http.MethodGet, params, &result); err != nil {
+		return nil, err
+	}
+	for _, m := range result.ParamInfo.Modules {
+		for _, p := range m.Parameters {
+			if p.Name != "protocol" {
+				continue
+			}
+			var protocols []string
+			if err := json.Unmarshal(p.Type, &protocols); err != nil {
+				return nil, fmt.Errorf("decode the protocols of list=exturlusage: %w", err)
+			}
+			return protocols, nil
+		}
+	}
+	return nil, errors.New("the wiki gave no protocols for list=exturlusage")
+}
+
+func nonEmpty(ss []string) []string {
+	var out []string
+	for _, s := range ss {
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
 
 func (c *Client) listRedirectsTo(ctx context.Context, opts ListOptions) ([]PageRef, error) {
 	if strings.Contains(opts.Value, "|") {
