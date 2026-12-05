@@ -124,7 +124,7 @@ func checkPatterns(cfg *config.Config) error {
 // TemplateAPI is the API of a pattern entry with {host} left in, for lists.
 func TemplateAPI(w config.FarmSite) string {
 	if w.API == "" {
-		return "https://{host}/w/api.php"
+		return config.DefaultPatternAPI
 	}
 	return w.API
 }

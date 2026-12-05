@@ -160,7 +160,7 @@ func loginRun(ctx context.Context, f *cmdutil.Factory, opts *loginOptions) error
 			return err
 		}
 		f := cfg.EnsureFarm(t.Name)
-		f.Sites = []config.FarmSite{{Host: hostFromAPI(site.API), API: site.API, Aliases: site.Aliases, Server: site.Server, Script: site.Script, ArticlePath: site.ArticlePath}}
+		f.Sites = []config.FarmSite{{Host: hostFromAPI(site.API), API: site.API, Aliases: site.Aliases}}
 		t = cmdutil.Target{Name: t.Name, LoginKey: t.Name, API: site.API, Site: site, Kind: sites.Added}
 		// The site is saved with the login, so it is reported only then.
 		added = fmt.Sprintf("%s Added site %s (%s)\n", io.SuccessIcon(), t.Name, site.API)

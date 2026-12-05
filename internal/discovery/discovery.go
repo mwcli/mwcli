@@ -80,7 +80,7 @@ func probe(ctx context.Context, apiURL string) (*config.Site, error) {
 	if c.Resolved != "" {
 		apiURL = c.Resolved
 	}
-	return &config.Site{API: apiURL, Server: g.Server, Script: g.Script, ArticlePath: g.ArticlePath}, nil
+	return &config.Site{API: apiURL, ArticlePath: g.ArticlePath}, nil
 }
 
 var (

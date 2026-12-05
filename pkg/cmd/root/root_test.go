@@ -881,7 +881,10 @@ func TestLoginStatusTokenLogout(t *testing.T) {
 	assert.Equal(t, e.api, cfg.Context)
 	require.NotNil(t, cfg.Farm(e.host), "the first login adds the site")
 	assert.Equal(t, e.api, cfg.Farm(e.host).Sites[0].API)
-	assert.Equal(t, "//fake.test", cfg.Farm(e.host).Sites[0].Server)
+	raw, err := os.ReadFile(filepath.Join(e.dir, "config.yml"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "server:", "page URLs come from the API")
+	assert.NotContains(t, string(raw), "articlepath:")
 
 	out, stderr, code := e.run("", "auth", "status")
 	require.Equal(t, 0, code, stderr)

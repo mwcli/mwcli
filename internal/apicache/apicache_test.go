@@ -17,11 +17,11 @@ func TestKey(t *testing.T) {
 func TestPutGetDelete(t *testing.T) {
 	t.Setenv("MW_CACHE_DIR", t.TempDir())
 	c := Load()
-	require.NoError(t, c.Put("wiki.example.org", &config.Site{API: "https://wiki.example.org/w/api.php", Server: "//wiki.example.org"}))
+	require.NoError(t, c.Put("wiki.example.org", &config.Site{API: "https://wiki.example.org/w/api.php"}))
 	e, _, ok := Load().Get("WIKI.example.org")
 	require.True(t, ok)
 	assert.Equal(t, "https://wiki.example.org/w/api.php", e.Site().API)
-	assert.Equal(t, "//wiki.example.org", e.Site().Server)
+	assert.Equal(t, "https://wiki.example.org/w/api.php", e.Site().API)
 	assert.False(t, e.Found.IsZero())
 	forgot, err := c.Delete("wiki.example.org")
 	require.NoError(t, err)
@@ -37,8 +37,8 @@ func TestPutGetDelete(t *testing.T) {
 func TestPagePrefix(t *testing.T) {
 	t.Setenv("MW_CACHE_DIR", t.TempDir())
 	c := Load()
-	require.NoError(t, c.Put("https://wiki.example.org/wiki/Main_Page", &config.Site{API: "https://wiki.example.org/w/api.php", Server: "//wiki.example.org", ArticlePath: "/wiki/$1"}))
-	require.NoError(t, c.Put("https://wiki.example.org/b/wiki/Start", &config.Site{API: "https://wiki.example.org/b/w/api.php", Server: "https://wiki.example.org", ArticlePath: "/b/wiki/$1"}))
+	require.NoError(t, c.Put("https://wiki.example.org/wiki/Main_Page", &config.Site{API: "https://wiki.example.org/w/api.php", ArticlePath: "/wiki/$1"}))
+	require.NoError(t, c.Put("https://wiki.example.org/b/wiki/Start", &config.Site{API: "https://wiki.example.org/b/w/api.php", ArticlePath: "/b/wiki/$1"}))
 	assert.Equal(t, []string{"https://wiki.example.org/b/wiki/", "https://wiki.example.org/wiki/"}, c.Keys())
 	e, key, ok := Load().Get("https://wiki.example.org/wiki/Other")
 	require.True(t, ok)
@@ -50,7 +50,7 @@ func TestPagePrefix(t *testing.T) {
 	_, _, ok = Load().Get("https://wiki.example.org/c/Other")
 	assert.False(t, ok)
 	// A page URL outside the article path keeps its own key.
-	require.NoError(t, c.Put("https://wiki.example.org/w/index.php", &config.Site{API: "https://wiki.example.org/w/api.php", Server: "//wiki.example.org", ArticlePath: "/wiki/$1"}))
+	require.NoError(t, c.Put("https://wiki.example.org/w/index.php", &config.Site{API: "https://wiki.example.org/w/api.php", ArticlePath: "/wiki/$1"}))
 	_, key, ok = c.Get("https://wiki.example.org/w/index.php")
 	assert.True(t, ok)
 	assert.Equal(t, "https://wiki.example.org/w/index.php", key)
@@ -62,7 +62,7 @@ func TestQueryPicksWiki(t *testing.T) {
 	t.Setenv("MW_CACHE_DIR", t.TempDir())
 	c := Load()
 	site := func(api string) *config.Site {
-		return &config.Site{API: api, Server: "https://example.org", ArticlePath: "/wiki/$1"}
+		return &config.Site{API: api, ArticlePath: "/wiki/$1"}
 	}
 	require.NoError(t, c.Put("https://example.org/wiki/Main?wiki=a", site("https://example.org/a/api.php")))
 	_, _, ok := c.Get("https://example.org/wiki/Main?wiki=b")

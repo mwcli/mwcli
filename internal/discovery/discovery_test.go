@@ -31,10 +31,8 @@ func TestDefaultPath(t *testing.T) {
 	s, err := Find(context.Background(), srv.URL)
 	require.NoError(t, err)
 	assert.Equal(t, srv.URL+"/w/api.php", s.API)
-	assert.Equal(t, "//wiki.test", s.Server)
-	assert.Equal(t, "/w/index.php", s.Script)
 	assert.Equal(t, "/wiki/$1", s.ArticlePath)
-	assert.Equal(t, "https://wiki.test/w/index.php?title=Special%3AVersion", s.PageURL("Special:Version"))
+	assert.Equal(t, srv.URL+"/w/index.php?title=Special%3AVersion", s.PageURL("Special:Version"), "page URLs are made from the API")
 }
 
 func TestRootAPIPath(t *testing.T) {

@@ -20,15 +20,13 @@ const file = "apis.yml"
 // Entry is a site discovery found and when.
 type Entry struct {
 	API         string    `yaml:"api"`
-	Server      string    `yaml:"server,omitempty"`
-	Script      string    `yaml:"script,omitempty"`
 	ArticlePath string    `yaml:"articlepath,omitempty"`
 	Found       time.Time `yaml:"found"`
 }
 
 // Site returns the entry as a site.
 func (e Entry) Site() *config.Site {
-	return &config.Site{API: e.API, Server: e.Server, Script: e.Script, ArticlePath: e.ArticlePath}
+	return &config.Site{API: e.API, ArticlePath: e.ArticlePath}
 }
 
 // Cache maps a host or page URL to what discovery found for it.
@@ -113,7 +111,7 @@ func (c *Cache) Put(target string, s *config.Site) error {
 	if p := pagePrefix(k, s); p != "" && strings.HasPrefix(k, p) && !strings.Contains(k, "?") {
 		k = p
 	}
-	c.Entries[k] = Entry{API: s.API, Server: s.Server, Script: s.Script, ArticlePath: s.ArticlePath, Found: time.Now().UTC().Truncate(time.Second)}
+	c.Entries[k] = Entry{API: s.API, ArticlePath: s.ArticlePath, Found: time.Now().UTC().Truncate(time.Second)}
 	return c.save()
 }
 

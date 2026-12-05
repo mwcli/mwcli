@@ -602,3 +602,70 @@ func TestSaveLockFileIsHidden(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{configFile, "." + configFile + ".lock"}, names)
 }
+
+func TestSaveOmitsDefaultAPIAndDropsPageURLKeys(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte(`version: 1
+farms:
+  - name: docs
+    sites:
+      - host: wiki.example.org
+        api: https://wiki.example.org/w/api.php
+        server: https://wiki.example.org
+        script: /w/index.php
+        articlepath: /wiki/$1
+      - host: other.example.org
+        api: https://other.example.org/docs/api.php
+      - host: '*.example.net'
+        api: https://{host}/w/api.php
+      - host: '*.example.com'
+        api: https://{host}/api.php
+`), 0o600))
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	assert.Equal(t, "https://wiki.example.org/w/api.php", c.Farm("docs").Sites[0].API, "loaded values stay as written")
+	c.Context = "docs"
+	require.NoError(t, c.Save())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, `version: 1
+context: docs
+farms:
+  - name: docs
+    sites:
+      - host: wiki.example.org
+      - host: other.example.org
+        api: https://other.example.org/docs/api.php
+      - host: '*.example.net'
+      - host: '*.example.com'
+        api: https://{host}/api.php
+`, string(data))
+	assert.Equal(t, "https://wiki.example.org/w/api.php", c.Farm("docs").Sites[0].API, "saving leaves the loaded config alone")
+}
+
+func TestPageURLKeepsTheQueryOfTheAPI(t *testing.T) {
+	s := &Site{API: "https://wiki.example.org/w/api.php?wiki=docs"}
+	assert.Equal(t, "https://wiki.example.org/w/index.php?title=Main_Page&wiki=docs", s.PageURL("Main_Page"))
+	assert.Equal(t, "https://wiki.example.org/w/index.php?wiki=docs", s.IndexURL(nil))
+	s = &Site{API: "https://wiki.example.org/w/api.php"}
+	assert.Equal(t, "https://wiki.example.org/w/index.php?title=Special%3AVersion", s.PageURL("Special:Version"))
+	assert.Equal(t, "https://wiki.example.org/w/index.php", s.IndexURL(nil))
+	assert.Equal(t, "http://wiki.example.org:8080/index.php?title=A+B", (&Site{API: "http://wiki.example.org:8080/api.php"}).PageURL("A B"))
+	assert.Equal(t, "https://wiki.example.org/w/index.php?title=Main_Page", (&Site{API: "https://wiki.example.org/w/api.php/"}).PageURL("Main_Page"), "a trailing slash is not a directory")
+	assert.Equal(t, "https://wiki.example.org/a%2Fb/index.php?title=Main_Page", (&Site{API: "https://wiki.example.org/a%2Fb/api.php"}).PageURL("Main_Page"), "the script path keeps its escaping")
+	assert.Equal(t, "https://wiki.example.org/index.php", (&Site{API: "https://wiki.example.org"}).IndexURL(nil))
+}
+
+func TestSaveKeepsExplicitAPIOfPattern(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	old := "version: 1\nfarms:\n  - name: patterns\n    sites:\n      - host: '*.example.net'\n        api: https://*.example.net/w/api.php\n"
+	require.NoError(t, os.WriteFile(path, []byte(old), 0o600))
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	require.NoError(t, c.Save())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, old, string(data), "only https://{host}/w/api.php is the default of a pattern")
+}

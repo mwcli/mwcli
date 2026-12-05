@@ -116,7 +116,7 @@ func newCmdAdd(f *cmdutil.Factory) *cobra.Command {
 			s.Aliases = sortedUnique(aliases)
 			f := cfg.EnsureFarm(farmName)
 			replaced := false
-			entry := config.FarmSite{Host: hostOf(s.API), API: s.API, Aliases: s.Aliases, Server: s.Server, Script: s.Script, ArticlePath: s.ArticlePath}
+			entry := config.FarmSite{Host: hostOf(s.API), API: s.API, Aliases: s.Aliases}
 			for i, previous := range f.Sites {
 				if farmAPI(previous) == s.API {
 					f.Sites[i] = entry
@@ -390,7 +390,7 @@ func listedSites(cfg *config.Config, builtin bool) []listedSite {
 			}
 			aliases := sortedUnique(wiki.Aliases)
 			name := displayName(cfg, f.Name, wikis, wiki, aliases, api)
-			s := &config.Site{API: api, Aliases: aliases, Server: wiki.Server, Script: wiki.Script, ArticlePath: wiki.ArticlePath}
+			s := &config.Site{API: api, Aliases: aliases}
 			entries = append(entries, listedSite{Name: name, Site: s, Aliases: aliases})
 		}
 	}
