@@ -278,3 +278,27 @@ func TestMigrationRefusesUsersThatAreOneName(t *testing.T) {
 	assert.Equal(t, old, string(data))
 	assert.NoFileExists(t, path+".v0.bak")
 }
+
+func TestCurrentVersionWithVersion0EntriesIsRefused(t *testing.T) {
+	for name, old := range map[string]string{
+		"logins":       "version: 1\nlogins:\n  docs:\n    user: Alice\n    users:\n      Alice:\n        auth: session\n        cookies: {session: abc}\n",
+		"map of farms": "version: 1\nfarms:\n  docs:\n    - host: wiki.example.org\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, configFile)
+			require.NoError(t, os.WriteFile(path, []byte(old), 0o600))
+			_, err := LoadDir(dir)
+			assert.ErrorContains(t, err, "version 1 has logins or a map of farms")
+			err = Update(dir, func(c *Config) error {
+				c.Context = "en.wikipedia.org"
+				return nil
+			})
+			assert.ErrorContains(t, err, "version 1 has logins or a map of farms")
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, old, string(data))
+			assert.NoFileExists(t, path+".v0.bak")
+		})
+	}
+}

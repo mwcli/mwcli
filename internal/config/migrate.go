@@ -30,21 +30,23 @@ func fileVersion(b []byte) (int, error) {
 	if err := doc.Content[0].Decode(&root); err != nil {
 		return 0, err
 	}
+	_, logins := root["logins"]
+	farms, ok := root["farms"]
+	v0 := logins || ok && resolveAlias(&farms).Kind == yaml.MappingNode
 	if node, ok := root["version"]; ok {
 		value := resolveAlias(&node)
 		var v int
 		if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&v) != nil || v < 0 {
 			return 0, fmt.Errorf("invalid version %q", value.Value)
 		}
+		// Saving would drop the version 0 entries this mw does not read.
+		if v0 && v >= 1 && v <= Version {
+			return 0, fmt.Errorf("version %d has logins or a map of farms, which are version 0; remove version: to convert the file, or fix it", v)
+		}
 		return v, nil
 	}
-	if _, ok := root["logins"]; ok {
+	if v0 {
 		return 0, nil
-	}
-	if farms, ok := root["farms"]; ok {
-		if resolveAlias(&farms).Kind == yaml.MappingNode {
-			return 0, nil
-		}
 	}
 	return Version, nil
 }
