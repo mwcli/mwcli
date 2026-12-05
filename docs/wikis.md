@@ -70,7 +70,7 @@ mw site add handbook https://docs.example.org/w/api.php --farm docs
 `mw site list` shows one row per API endpoint. If several endpoints share a host, it uses an alias or the exact API URL to identify each row. `mw site remove NAME` accepts a listed name, alias or API URL; a host that matches multiple endpoints is rejected as ambiguous. Removing one wiki keeps farm logins while other wikis remain. To revoke a token or bot password, use the wiki's settings.
 
 
-Built-in and custom wikis are organized under named farms in `config.yml`. A farm is the login-sharing scope. Every wiki entry in one farm uses the farm’s stored accounts. See [Commands](command.md) for the configuration shape.
+Built-in and custom wikis are organized under named farms in `config.yml`. A farm is the login-sharing scope. Every wiki entry in one farm uses the farm’s stored accounts. Passing a farm name (without `.`) to `--wiki` resolves to the farm’s default site (`site:` when set, else the first non-pattern entry in `sites`), even when the farm has multiple wikis. See [Commands](command.md) for the configuration shape.
 
 ## Host patterns
 
