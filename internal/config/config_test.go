@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -558,14 +559,19 @@ func TestUpdateHoldsTheLockFromReadToSave(t *testing.T) {
 		}()
 		select {
 		case err := <-done:
-			t.Errorf("another save finished inside Update: %v", err)
+			return fmt.Errorf("another save finished inside Update: %v", err)
 		case <-time.After(200 * time.Millisecond):
 		}
 		_, a, _ := c.ActiveAccount("wiki")
 		a.OAuthToken = "new"
 		return nil
 	}))
-	assert.ErrorIs(t, <-done, ErrChanged, "the waiting save sees the updated config")
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, ErrChanged, "the waiting save sees the updated config")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the waiting save did not finish after Update")
+	}
 
 	reloaded, err := LoadDir(dir)
 	require.NoError(t, err)
