@@ -1,6 +1,6 @@
 # Copy this file to config.yml in the mw configuration directory.
 # Add a wiki endpoint and log in. The first login sets context automatically.
-version: 2
+version: 1
 farms:
   - name: example
     sites:

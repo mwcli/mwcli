@@ -10,11 +10,11 @@ import (
 
 // Version is the current format of config.yml.
 //
-// Version 1 had no version key. It kept the endpoints of each farm in a map
+// Version 0 had no version key. It kept the endpoints of each farm in a map
 // from farm name to sites, and the accounts in a separate logins map from farm
-// name to the active user and a map from user name to account. Version 2 keeps
-// both in one ordered list of farms. mw 0.6.0 wrote version 2 without the key.
-const Version = 2
+// name to the active user and a map from user name to account. Version 1 keeps
+// both in one ordered list of farms. mw 0.6.0 wrote version 1 without the key.
+const Version = 1
 
 // fileVersion returns the format of config.yml contents b. The top-level map
 // is decoded, so a key given through a YAML merge key counts.
@@ -33,17 +33,17 @@ func fileVersion(b []byte) (int, error) {
 	if node, ok := root["version"]; ok {
 		value := resolveAlias(&node)
 		var v int
-		if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&v) != nil || v < 1 {
+		if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&v) != nil || v < 0 {
 			return 0, fmt.Errorf("invalid version %q", value.Value)
 		}
 		return v, nil
 	}
 	if _, ok := root["logins"]; ok {
-		return 1, nil
+		return 0, nil
 	}
 	if farms, ok := root["farms"]; ok {
 		if resolveAlias(&farms).Kind == yaml.MappingNode {
-			return 1, nil
+			return 0, nil
 		}
 	}
 	return Version, nil
@@ -98,12 +98,12 @@ func (c *Config) migrate(b []byte, locked bool) ([]byte, error) {
 			return b, nil
 		}
 	}
-	if v != 1 {
+	if v != 0 {
 		return nil, fmt.Errorf("%s is version %d, which this mw cannot read", c.Path(), v)
 	}
-	migrated, err := migrateV1(b)
+	migrated, err := migrateV0(b)
 	if err != nil {
-		return nil, fmt.Errorf("migrate %s from version 1: %w", c.Path(), err)
+		return nil, fmt.Errorf("migrate %s from version 0: %w", c.Path(), err)
 	}
 	backup := fmt.Sprintf("%s.v%d.bak", c.Path(), v)
 	if err := writeFile(backup, b); err != nil {
@@ -116,20 +116,20 @@ func (c *Config) migrate(b []byte, locked bool) ([]byte, error) {
 	return migrated, nil
 }
 
-// migrateV1 converts version 1 contents to the current format. Version 1
-// looked up an API in the farms sorted by name, and version 2 looks in the
+// migrateV0 converts version 0 contents to the current format. Version 0
+// looked up an API in the farms sorted by name, and version 1 looks in the
 // order listed, so the farms are sorted by name to keep which farm, and so
-// which account, a request uses. Users are sorted by name too, as version 1
+// which account, a request uses. Users are sorted by name too, as version 0
 // kept them in a map. Farms and logins are matched by exact name, as in
-// version 1; names that differ only in case are refused by the check below.
+// version 0; names that differ only in case are refused by the check below.
 // A login with two users that are one name now, such as Jane Doe and
 // Jane_Doe, is refused rather than keeping the credentials of one of them.
-// A login whose user names none of its accounts, which version 1 left
+// A login whose user names none of its accounts, which version 0 left
 // without an active account, is refused instead of making its first account
 // active. Credential references stay, so accounts in the system keyring keep working.
 // The result is checked as LoadDir checks it, so a file that would not load is
 // not written.
-func migrateV1(b []byte) ([]byte, error) {
+func migrateV0(b []byte) ([]byte, error) {
 	var old struct {
 		Context string                `yaml:"context"`
 		Farms   map[string][]FarmSite `yaml:"farms"`
@@ -155,8 +155,8 @@ func migrateV1(b []byte) ([]byte, error) {
 	for _, name := range names {
 		f := &Farm{Name: name, Sites: old.Farms[name]}
 		if login := old.Logins[name]; login != nil {
-			// Version 1 used no account when user was empty or named no
-			// account, and version 2 would use the first one.
+			// Version 0 used no account when user was empty or named no
+			// account, and version 1 would use the first one.
 			if a := login.Users[login.User]; a == nil && hasAccount(login.Users) {
 				return nil, fmt.Errorf("login %q has no active account; set user: to one of its users, or remove the users it should not use, and run mw again", name)
 			}
@@ -171,7 +171,7 @@ func migrateV1(b []byte) ([]byte, error) {
 				if login.Users[user] == nil {
 					continue
 				}
-				// Version 1 kept Jane Doe and Jane_Doe apart; version 2 merges
+				// Version 0 kept Jane Doe and Jane_Doe apart; version 1 merges
 				// them into one account and keeps the credentials of one.
 				key := NormalizeUsername(user)
 				if other, ok := seen[key]; ok {

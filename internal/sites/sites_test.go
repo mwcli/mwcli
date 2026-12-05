@@ -136,7 +136,7 @@ func TestFarmDefaultSiteSelection(t *testing.T) {
 	assert.Equal(t, "https://fr.wikipedia.org/w/api.php", r.Site.API)
 }
 
-func TestForAPIKeepsVersion1FarmAfterMigration(t *testing.T) {
+func TestForAPIKeepsVersion0FarmAfterMigration(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yml"), []byte(`farms:
   zeta:
@@ -160,7 +160,7 @@ logins:
 	require.NoError(t, err)
 	r, err := ForAPI(cfg, "https://wiki.example.org/w/api.php")
 	require.NoError(t, err)
-	assert.Equal(t, "alpha", r.LoginKey, "version 1 took the first farm by name")
+	assert.Equal(t, "alpha", r.LoginKey, "version 0 took the first farm by name")
 	user, _, ok := cfg.ActiveAccount(r.LoginKey)
 	require.True(t, ok)
 	assert.Equal(t, "Al", user)
