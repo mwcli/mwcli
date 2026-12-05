@@ -209,14 +209,17 @@ func LoadDir(dir string) (*Config, error) {
 		}
 		for user, account := range login.Users {
 			if account == nil {
-				account = &Account{}
-				login.Users[user] = account
+				delete(login.Users, user)
+				continue
 			}
 			// Preserve credentials from older plaintext config files. A later save
 			// must not silently move them to a keyring the user did not choose.
 			if account.CredentialRef == "" && hasSecrets(account.secrets()) {
 				account.InsecureStorage = true
 			}
+		}
+		if len(login.Users) == 0 {
+			delete(c.Logins, site)
 		}
 	}
 	if err := c.loadCredentials(); err != nil {
@@ -286,11 +289,8 @@ func credentialRef(site, user string) string {
 
 func (c *Config) loadCredentials() error {
 	for site, login := range c.Logins {
-		if login == nil {
-			continue
-		}
 		for user, account := range login.Users {
-			if account == nil || account.CredentialRef == "" {
+			if account.CredentialRef == "" {
 				continue
 			}
 			data, err := keyringGet(keyringService, account.CredentialRef)
@@ -345,6 +345,9 @@ func (c *Config) withStoredCredentials() *Config {
 				}
 			}
 			l.Users[user] = &a
+		}
+		if len(l.Users) == 0 {
+			continue
 		}
 		stored.Logins[site] = &l
 	}
@@ -455,17 +458,14 @@ func (c *Config) ActiveAccount(site string) (string, *Account, bool) {
 		return "", nil, false
 	}
 	a, ok := l.Users[l.User]
-	if !ok || a == nil {
-		return "", nil, false
-	}
-	return l.User, a, true
+	return l.User, a, ok && a != nil
 }
 
 // Login stores an account and makes it active on site. The site becomes the
 // default only when there is none yet; `mw site default` changes it later.
 func (c *Config) Login(site, user string, a *Account) {
 	if a == nil {
-		a = &Account{}
+		return
 	}
 	l, ok := c.Logins[site]
 	if !ok || l == nil {
