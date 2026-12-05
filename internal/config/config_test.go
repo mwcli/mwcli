@@ -265,3 +265,21 @@ func TestActiveAccountPreservesMissingUserName(t *testing.T) {
 		assert.Nil(t, account)
 	}
 }
+
+func TestEnsureFarmCaseInsensitive(t *testing.T) {
+	dir := t.TempDir()
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+
+	first := c.EnsureFarm("Docs")
+	first.Sites = []FarmSite{{Host: "docs.example"}}
+	second := c.EnsureFarm("docs")
+	assert.Same(t, first, second)
+	assert.Len(t, c.Farms, 1)
+
+	require.NoError(t, c.Save())
+	reloaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, reloaded.Farms, 1)
+	assert.Equal(t, "Docs", reloaded.Farms[0].Name)
+}

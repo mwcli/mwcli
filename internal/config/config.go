@@ -233,9 +233,9 @@ func (c *Config) FarmFold(name string) *Farm {
 	return nil
 }
 
-// EnsureFarm returns the farm named name, appending a new entry if absent.
+// EnsureFarm returns the farm matching name case-insensitively, appending a new entry if absent.
 func (c *Config) EnsureFarm(name string) *Farm {
-	if f := c.Farm(name); f != nil {
+	if f := c.FarmFold(name); f != nil {
 		return f
 	}
 	f := &Farm{Name: name}
