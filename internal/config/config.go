@@ -4,6 +4,7 @@ package config
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -153,12 +154,19 @@ type Farm struct {
 	Users []*Account `yaml:"users,omitempty"`
 }
 
+// NormalizeUsername returns the stored form of a MediaWiki user name: an
+// underscore is a space, and runs of spaces become one, as on the wiki.
+func NormalizeUsername(user string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(user, "_", " ")), " ")
+}
+
 func (f *Farm) accountIndex(user string) int {
+	user = NormalizeUsername(user)
 	if f == nil || user == "" {
 		return -1
 	}
 	for i, a := range f.Users {
-		if a != nil && a.Username == user {
+		if a != nil && NormalizeUsername(a.Username) == user {
 			return i
 		}
 	}
@@ -183,6 +191,9 @@ func (f *Farm) ActiveUser() string {
 		return ""
 	}
 	if f.User != "" {
+		if a := f.Account(f.User); a != nil {
+			return a.Username
+		}
 		return f.User
 	}
 	for _, a := range f.Users {
@@ -198,7 +209,15 @@ type Config struct {
 	Dir     string  `yaml:"-"`
 	Context string  `yaml:"context,omitempty"`
 	Farms   []*Farm `yaml:"farms,omitempty"`
+	// keyring maps the keyring entries config.yml pointed at when it was read
+	// or last saved to the secrets they held, "" when unknown.
+	keyring map[string]string
+	// read is config.yml as it was read or last saved, to notice changes.
+	read []byte
 }
+
+// ErrChanged reports that config.yml changed after it was read.
+var ErrChanged = errors.New("config.yml was changed by another mw command; run the command again")
 
 func (c *Config) farmIndex(name string) int {
 	if c == nil || name == "" {
@@ -268,6 +287,7 @@ func Load() (*Config, error) {
 func LoadDir(dir string) (*Config, error) {
 	c := &Config{Dir: dir}
 	b, err := os.ReadFile(c.Path())
+	c.read = b
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -277,6 +297,10 @@ func LoadDir(dir string) (*Config, error) {
 			return nil, fmt.Errorf("parse %s: %w", c.Path(), err)
 		}
 	}
+	c.keyring = map[string]string{}
+	for ref := range credentialRefs(c) {
+		c.keyring[ref] = ""
+	}
 	cleanedFarms := make([]*Farm, 0, len(c.Farms))
 	seenFarms := make(map[string]bool, len(c.Farms))
 	for _, farm := range c.Farms {
@@ -284,9 +308,12 @@ func LoadDir(dir string) (*Config, error) {
 			continue
 		}
 		cleaned := make([]*Account, 0, len(farm.Users))
-		seen := make(map[string]int, len(farm.Users))
 		for _, account := range farm.Users {
-			if account == nil || account.Username == "" {
+			if account == nil {
+				continue
+			}
+			account.Username = NormalizeUsername(account.Username)
+			if account.Username == "" {
 				continue
 			}
 			// Preserve credentials from older plaintext config files. A later save
@@ -294,19 +321,9 @@ func LoadDir(dir string) (*Config, error) {
 			if account.CredentialRef == "" && hasSecrets(account.secrets()) {
 				account.InsecureStorage = true
 			}
-			if pos, ok := seen[account.Username]; ok {
-				cleaned[pos] = account
-				continue
-			}
-			seen[account.Username] = len(cleaned)
 			cleaned = append(cleaned, account)
 		}
 		farm.Users = cleaned
-		if len(farm.Users) == 0 {
-			farm.User = ""
-		} else if farm.User != "" && farm.Account(farm.User) == nil {
-			farm.User = ""
-		}
 		if farm.Name == "" {
 			if len(farm.Sites) == 0 && len(farm.Users) == 0 && farm.Site == "" {
 				continue
@@ -330,35 +347,104 @@ func LoadDir(dir string) (*Config, error) {
 	if err := c.loadCredentials(); err != nil {
 		return nil, err
 	}
+	for _, farm := range c.Farms {
+		farm.mergeDuplicateUsers()
+	}
 	return c, nil
+}
+
+// mergeDuplicateUsers keeps one account per user name, after credentials are
+// loaded: the later entry, unless only the earlier one has credentials.
+func (f *Farm) mergeDuplicateUsers() {
+	merged := make([]*Account, 0, len(f.Users))
+	seen := make(map[string]int, len(f.Users))
+	for _, account := range f.Users {
+		if pos, ok := seen[account.Username]; ok {
+			if hasSecrets(account.secrets()) || !hasSecrets(merged[pos].secrets()) {
+				merged[pos] = account
+			}
+			continue
+		}
+		seen[account.Username] = len(merged)
+		merged = append(merged, account)
+	}
+	f.Users = merged
+	if a := f.Account(f.User); a != nil {
+		f.User = a.Username
+	} else {
+		f.User = ""
+	}
 }
 
 // Save writes config.yml with owner-only permissions. Credentials go in the
 // system keyring unless an account explicitly requests insecure storage.
 func (c *Config) Save() error {
-	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
+	unlock, err := lockDir(c.Dir)
+	if err != nil {
 		return err
 	}
-	persisted := c.withStoredCredentials()
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(persisted); err != nil {
+	defer unlock()
+	return c.save()
+}
+
+// Update reads config.yml, applies change and saves the result while holding
+// the lock, so no other mw command saves in between. A change that returns an
+// error saves nothing.
+func Update(dir string, change func(*Config) error) error {
+	unlock, err := lockDir(dir)
+	if err != nil {
 		return err
 	}
-	if err := enc.Close(); err != nil {
+	defer unlock()
+	c, err := LoadDir(dir)
+	if err != nil {
 		return err
 	}
-	b := buf.Bytes()
-	if strings.TrimSpace(string(b)) == "{}" {
-		b = nil
-	}
-	oldRefs := readCredentialRefs(c.Path())
-	if err := writeFile(c.Path(), b); err != nil {
+	if err := change(c); err != nil {
 		return err
 	}
+	return c.save()
+}
+
+// save writes config.yml; the caller holds the lock.
+func (c *Config) save() error {
+	current, err := os.ReadFile(c.Path())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if !bytes.Equal(current, c.read) {
+		return ErrChanged
+	}
+	inUse := credentialRefs(parseConfig(current))
+	for ref := range c.keyring {
+		inUse[ref] = true
+	}
+	persisted, saved := c.withStoredCredentials(inUse)
+	b, err := encodeConfig(persisted)
+	if err == nil {
+		err = writeConfigFile(c.Path(), b)
+	}
+	if err != nil {
+		// The new entries are not in any config.yml; the old file still
+		// points at the entries it had, which were left alone.
+		for _, s := range saved {
+			if s.written {
+				_ = keyringDelete(keyringService, s.ref)
+			}
+		}
+		return err
+	}
+	c.read = b
 	newRefs := credentialRefs(persisted)
-	for ref := range oldRefs {
+	c.keyring = map[string]string{}
+	for ref := range newRefs {
+		c.keyring[ref] = ""
+	}
+	for account, s := range saved {
+		account.CredentialRef = s.ref
+		c.keyring[s.ref] = s.data
+	}
+	for ref := range inUse {
 		if !newRefs[ref] {
 			if err := keyringDelete(keyringService, ref); err != nil && !errors.Is(err, keyring.ErrNotFound) {
 				fmt.Fprintf(os.Stderr, "warning: could not remove an unused credential from the system keyring: %v\n", err)
@@ -415,12 +501,75 @@ func (c *Config) loadCredentials() error {
 				continue
 			}
 			account.setSecrets(secrets)
+			if b, err := json.Marshal(secrets); err == nil {
+				c.keyring[account.CredentialRef] = string(b)
+			}
 		}
 	}
 	return nil
 }
 
-func (c *Config) withStoredCredentials() *Config {
+// unusedCredentialRef returns a keyring entry name that no saved config uses.
+func unusedCredentialRef(site, user string) string {
+	nonce := make([]byte, 16)
+	_, _ = rand.Read(nonce)
+	h := sha256.Sum256([]byte(site + "\x00" + user + "\x00" + hex.EncodeToString(nonce)))
+	return hex.EncodeToString(h[:])
+}
+
+type savedSecrets struct {
+	ref, data string
+	written   bool
+}
+
+func encodeConfig(c *Config) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(c); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	b := buf.Bytes()
+	if strings.TrimSpace(string(b)) == "{}" {
+		b = nil
+	}
+	return b, nil
+}
+
+func parseConfig(b []byte) *Config {
+	var c Config
+	if yaml.Unmarshal(b, &c) != nil {
+		return &Config{}
+	}
+	return &c
+}
+
+// lockDir holds config.yml.lock so that saves from several mw commands do not
+// interleave between checking config.yml and removing unused keyring entries.
+func lockDir(dir string) (func(), error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, configFile+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+// withStoredCredentials moves secrets to the keyring. Until config.yml is
+// replaced, the old file still points at inUse, so a changed secret goes to a
+// new entry instead of overwriting one of those. It returns the entry of each
+// account kept in the keyring.
+func (c *Config) withStoredCredentials(inUse map[string]bool) (*Config, map[*Account]savedSecrets) {
+	saved := map[*Account]savedSecrets{}
 	stored := *c
 	stored.Farms = make([]*Farm, 0, len(c.Farms))
 	for _, farm := range c.Farms {
@@ -440,14 +589,23 @@ func (c *Config) withStoredCredentials() *Config {
 				if a.InsecureStorage {
 					a.CredentialRef = ""
 				} else {
-					ref := credentialRef(farm.Name, a.Username)
+					ref := a.CredentialRef
+					if ref == "" {
+						ref = credentialRef(farm.Name, a.Username)
+					}
 					data, err := json.Marshal(secrets)
-					if err == nil {
-						err = keyringSet(keyringService, ref, string(data))
+					written := false
+					if err == nil && (ref != a.CredentialRef || string(data) != c.keyring[ref]) {
+						if inUse[ref] {
+							ref = unusedCredentialRef(farm.Name, a.Username)
+						}
+						err = setKeyring(keyringService, ref, string(data))
+						written = err == nil
 					}
 					if err == nil {
 						a.clearSecrets()
 						a.CredentialRef = ref
+						saved[account] = savedSecrets{ref: ref, data: string(data), written: written}
 					} else {
 						a.CredentialRef = ""
 						keyringFallbackWarning.Do(func() {
@@ -468,20 +626,7 @@ func (c *Config) withStoredCredentials() *Config {
 		}
 		stored.Farms = append(stored.Farms, &f)
 	}
-	return &stored
-}
-
-func readCredentialRefs(path string) map[string]bool {
-	refs := map[string]bool{}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return refs
-	}
-	var c Config
-	if yaml.Unmarshal(b, &c) != nil {
-		return refs
-	}
-	return credentialRefs(&c)
+	return &stored, saved
 }
 
 func credentialRefs(c *Config) map[string]bool {
@@ -498,6 +643,10 @@ func credentialRefs(c *Config) map[string]bool {
 	}
 	return refs
 }
+
+var writeConfigFile = writeFile
+
+var setKeyring = keyringSet
 
 func writeFile(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
@@ -601,6 +750,10 @@ func (c *Config) Login(site, user string, a *Account) {
 	if a == nil || site == "" || user == "" {
 		return
 	}
+	user = NormalizeUsername(user)
+	if user == "" {
+		return
+	}
 	f := c.EnsureFarm(site)
 	a.Username = user
 	if i := f.accountIndex(user); i >= 0 {
@@ -628,6 +781,7 @@ func (c *Config) Logout(site, user string) (string, error) {
 	if i < 0 {
 		return "", fmt.Errorf("not logged in to %s account %s", site, user)
 	}
+	user = f.Users[i].Username
 	wasActive := f.ActiveUser() == user
 	f.Users = append(f.Users[:i], f.Users[i+1:]...)
 	if len(f.Users) == 0 {
@@ -653,9 +807,11 @@ func (c *Config) Switch(site, user string) error {
 	if !f.HasLogin() {
 		return fmt.Errorf("not logged in to %s", site)
 	}
-	if f.accountIndex(user) < 0 {
+	i := f.accountIndex(user)
+	if i < 0 {
 		return fmt.Errorf("not logged in to %s account %s", site, user)
 	}
+	user = f.Users[i].Username
 	if f.Users[0].Username == user {
 		f.User = ""
 	} else {

@@ -2,11 +2,14 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -296,4 +299,291 @@ func TestEnsureFarmCaseInsensitive(t *testing.T) {
 	_, err = reloaded.Logout("docs", "Alice")
 	require.NoError(t, err)
 	assert.False(t, reloaded.HasLogin("Docs"))
+}
+
+func TestUsernameUnderscoresMatchSpaces(t *testing.T) {
+	assert.Equal(t, "Jane Doe", NormalizeUsername(" Jane__Doe "))
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte("farms:\n  - name: wiki\n    user: Jane_Doe\n    users:\n      - username: Bob\n        auth: oauth2\n        oauth_token: bob\n      - username: Jane_Doe\n        auth: oauth2\n        oauth_token: old\n      - username: Jane Doe\n        auth: oauth2\n        oauth_token: new\n"), 0o600))
+
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	f := c.Farm("wiki")
+	require.Len(t, f.Users, 2, "Jane_Doe and Jane Doe are one account")
+	assert.Equal(t, "Jane Doe", f.Users[1].Username)
+	assert.Equal(t, "new", f.Users[1].OAuthToken)
+	assert.Equal(t, "Jane Doe", f.User)
+	user, a, ok := c.ActiveAccount("wiki")
+	require.True(t, ok)
+	assert.Equal(t, "Jane Doe", user)
+	assert.Equal(t, "new", a.OAuthToken)
+	assert.Same(t, a, f.Account("Jane_Doe"))
+
+	require.NoError(t, c.Switch("wiki", "Bob"))
+	require.NoError(t, c.Switch("wiki", "Jane_Doe"))
+	assert.Equal(t, "Jane Doe", f.User)
+
+	c.Login("wiki", "Jane_Doe", &Account{Auth: AuthOAuth2, OAuthToken: "newer"})
+	require.Len(t, f.Users, 2)
+	assert.Equal(t, "Jane Doe", f.Users[1].Username)
+	assert.Equal(t, "newer", f.Users[1].OAuthToken)
+
+	require.NoError(t, c.Save())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "Jane_Doe")
+	assert.Contains(t, string(data), "user: Jane Doe")
+
+	next, err := c.Logout("wiki", "Jane_Doe")
+	require.NoError(t, err)
+	assert.Equal(t, "Bob", next)
+	assert.Nil(t, f.Account("Jane Doe"))
+}
+
+func TestUsernameMergeKeepsAccountWithKeyringCredentials(t *testing.T) {
+	keyring.MockInit()
+	goodRef := credentialRef("wiki", "Jane Doe")
+	require.NoError(t, keyring.Set(keyringService, goodRef, `{"oauth_token":"good"}`))
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte("farms:\n  - name: wiki\n    users:\n      - username: Jane Doe\n        auth: oauth2\n        credential_ref: "+goodRef+"\n      - username: Jane_Doe\n        auth: oauth2\n        credential_ref: missing\n"), 0o600))
+
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	a := c.Farm("wiki").Account("Jane_Doe")
+	require.NotNil(t, a)
+	assert.Equal(t, "good", a.OAuthToken)
+	require.Len(t, c.Farm("wiki").Users, 1)
+
+	require.NoError(t, c.Save())
+	data, err := keyring.Get(keyringService, goodRef)
+	require.NoError(t, err)
+	assert.Contains(t, data, "good")
+	reloaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	_, a, ok := reloaded.ActiveAccount("wiki")
+	require.True(t, ok)
+	assert.Equal(t, "good", a.OAuthToken)
+}
+
+func TestUsernameMergeKeepsCredentialRefWhenSaveFails(t *testing.T) {
+	keyring.MockInit()
+	oauthRef := credentialRef("wiki", "Jane Doe")
+	require.NoError(t, keyring.Set(keyringService, oauthRef, `{"oauth_token":"good"}`))
+	require.NoError(t, keyring.Set(keyringService, "session-ref", `{"cookies":{"session":"abc"}}`))
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte("farms:\n  - name: wiki\n    users:\n      - username: Jane Doe\n        auth: oauth2\n        credential_ref: "+oauthRef+"\n      - username: Jane_Doe\n        auth: session\n        credential_ref: session-ref\n"), 0o600))
+
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	a := c.Farm("wiki").Account("Jane Doe")
+	require.NotNil(t, a)
+	assert.Equal(t, AuthSession, a.Auth)
+	assert.Equal(t, "session-ref", a.CredentialRef)
+
+	failConfigWrite(t)
+	require.Error(t, c.Save())
+	data, err := keyring.Get(keyringService, oauthRef)
+	require.NoError(t, err)
+	assert.Contains(t, data, "good", "the old config's OAuth 2 credentials stay intact")
+}
+
+func TestReloginNeverOverwritesKeyringEntriesOfSavedConfig(t *testing.T) {
+	keyring.MockInit()
+	oauthRef := credentialRef("wiki", "Jane Doe")
+	require.NoError(t, keyring.Set(keyringService, oauthRef, `{"oauth_token":"good"}`))
+	require.NoError(t, keyring.Set(keyringService, "session-ref", `{"cookies":{"session":"old"}}`))
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	original := []byte("farms:\n  - name: wiki\n    users:\n      - username: Jane Doe\n        auth: oauth2\n        credential_ref: " + oauthRef + "\n      - username: Jane_Doe\n        auth: session\n        credential_ref: session-ref\n")
+	require.NoError(t, os.WriteFile(path, original, 0o600))
+
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	c.Login("wiki", "Jane Doe", &Account{Auth: AuthSession, Cookies: map[string]string{"session": "new"}})
+
+	failConfigWrite(t)
+	require.Error(t, c.Save())
+	data, err := keyring.Get(keyringService, oauthRef)
+	require.NoError(t, err)
+	assert.Contains(t, data, "good")
+	data, err = keyring.Get(keyringService, "session-ref")
+	require.NoError(t, err)
+	assert.Contains(t, data, "old")
+
+	writeConfigFile = writeFile
+	require.NoError(t, c.Save())
+	reloaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	_, a, ok := reloaded.ActiveAccount("wiki")
+	require.True(t, ok)
+	assert.Equal(t, "new", a.Cookies["session"])
+	assert.NotEqual(t, oauthRef, a.CredentialRef)
+	assert.NotEqual(t, "session-ref", a.CredentialRef)
+	for _, ref := range []string{oauthRef, "session-ref"} {
+		_, err = keyring.Get(keyringService, ref)
+		assert.ErrorIs(t, err, keyring.ErrNotFound, "unused entries are removed after a successful save")
+	}
+}
+
+func TestSaveSkipsUnchangedKeyringEntries(t *testing.T) {
+	keyring.MockInit()
+	dir := t.TempDir()
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	c.Login("wiki", "Alice", &Account{Auth: AuthOAuth2, OAuthToken: "tok"})
+	require.NoError(t, c.Save())
+	ref := credentialRef("wiki", "Alice")
+
+	loaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	require.NoError(t, loaded.Save())
+	_, a, ok := loaded.ActiveAccount("wiki")
+	require.True(t, ok)
+	assert.Equal(t, ref, a.CredentialRef, "an unchanged secret keeps its entry")
+
+	a.OAuthToken = "refreshed"
+	require.NoError(t, loaded.Save())
+	reloaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	_, a, ok = reloaded.ActiveAccount("wiki")
+	require.True(t, ok)
+	assert.Equal(t, "refreshed", a.OAuthToken)
+	assert.NotEqual(t, ref, a.CredentialRef, "a changed secret moves to a new entry")
+	_, err = keyring.Get(keyringService, ref)
+	assert.ErrorIs(t, err, keyring.ErrNotFound)
+}
+
+func failConfigWrite(t *testing.T) {
+	writeConfigFile = func(string, []byte) error { return errors.New("disk full") }
+	t.Cleanup(func() { writeConfigFile = writeFile })
+}
+
+func keyringEntries(t *testing.T, c *Config) []string {
+	t.Helper()
+	var refs []string
+	for ref := range c.keyring {
+		if _, err := keyring.Get(keyringService, ref); err == nil {
+			refs = append(refs, ref)
+		}
+	}
+	sort.Strings(refs)
+	return refs
+}
+
+func TestFailedSaveRemovesNewKeyringEntries(t *testing.T) {
+	keyring.MockInit()
+	dir := t.TempDir()
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	c.Login("wiki", "Alice", &Account{Auth: AuthOAuth2, OAuthToken: "tok"})
+	require.NoError(t, c.Save())
+	ref := credentialRef("wiki", "Alice")
+
+	var created []string
+	setKeyring = func(service, user, secret string) error {
+		created = append(created, user)
+		return keyringSet(service, user, secret)
+	}
+	t.Cleanup(func() { setKeyring = keyringSet })
+	_, a, _ := c.ActiveAccount("wiki")
+	a.OAuthToken = "refreshed"
+	failConfigWrite(t)
+	for range 2 {
+		require.Error(t, c.Save())
+	}
+	require.Len(t, created, 2, "each failed save wrote its own entry")
+	assert.NotEqual(t, created[0], created[1])
+	for _, r := range created {
+		assert.NotEqual(t, ref, r)
+		_, err = keyring.Get(keyringService, r)
+		assert.ErrorIs(t, err, keyring.ErrNotFound, "a failed save removes the entry it created")
+	}
+	data, err := keyring.Get(keyringService, ref)
+	require.NoError(t, err)
+	assert.Contains(t, data, `"tok"`, "the saved config's entry is untouched")
+
+	writeConfigFile = writeFile
+	require.NoError(t, c.Save())
+	assert.Equal(t, []string{a.CredentialRef}, keyringEntries(t, c), "only the saved entry is left")
+	_, err = keyring.Get(keyringService, ref)
+	assert.ErrorIs(t, err, keyring.ErrNotFound)
+	reloaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	_, a, _ = reloaded.ActiveAccount("wiki")
+	assert.Equal(t, "refreshed", a.OAuthToken)
+}
+
+func TestSaveRefusesConfigChangedByAnotherCommand(t *testing.T) {
+	keyring.MockInit()
+	dir := t.TempDir()
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	c.Login("wiki", "Alice", &Account{Auth: AuthOAuth2, OAuthToken: "k1"})
+	require.NoError(t, c.Save())
+
+	a, err := LoadDir(dir)
+	require.NoError(t, err)
+	b, err := LoadDir(dir)
+	require.NoError(t, err)
+	_, account, _ := b.ActiveAccount("wiki")
+	account.OAuthToken = "k2"
+	require.NoError(t, b.Save())
+
+	require.NoError(t, a.Switch("wiki", "Alice"))
+	assert.ErrorIs(t, a.Save(), ErrChanged)
+	reloaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	_, account, ok := reloaded.ActiveAccount("wiki")
+	require.True(t, ok)
+	assert.Equal(t, "k2", account.OAuthToken, "the other command's credentials stay")
+}
+
+func TestUpdateHoldsTheLockFromReadToSave(t *testing.T) {
+	dir := t.TempDir()
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	c.Login("wiki", "Alice", &Account{Auth: AuthOAuth2, OAuthToken: "old", InsecureStorage: true})
+	require.NoError(t, c.Save())
+	other, err := LoadDir(dir)
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	require.NoError(t, Update(dir, func(c *Config) error {
+		go func() {
+			other.Context = "elsewhere"
+			done <- other.Save()
+		}()
+		select {
+		case err := <-done:
+			return fmt.Errorf("another save finished inside Update: %v", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+		_, a, _ := c.ActiveAccount("wiki")
+		a.OAuthToken = "new"
+		return nil
+	}))
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, ErrChanged, "the waiting save sees the updated config")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the waiting save did not finish after Update")
+	}
+
+	reloaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	_, a, _ := reloaded.ActiveAccount("wiki")
+	assert.Equal(t, "new", a.OAuthToken)
+	assert.Equal(t, "wiki", reloaded.Context)
+
+	assert.ErrorIs(t, Update(dir, func(c *Config) error {
+		c.Context = "ignored"
+		return ErrChanged
+	}), ErrChanged)
+	reloaded, err = LoadDir(dir)
+	require.NoError(t, err)
+	assert.Equal(t, "wiki", reloaded.Context, "a failed change saves nothing")
 }

@@ -39,6 +39,7 @@ func newCmdSwitch(f *cmdutil.Factory) *cobra.Command {
 			if err := cfg.Switch(host, user); err != nil {
 				return err
 			}
+			user = h.ActiveUser()
 			if err := cfg.Save(); err != nil {
 				return err
 			}

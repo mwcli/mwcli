@@ -32,7 +32,11 @@ func newCmdLogout(f *cmdutil.Factory) *cobra.Command {
 			if user == "" {
 				user = f.ActiveUser()
 			}
-			if a := f.Account(user); a != nil && a.Auth == config.AuthSession {
+			a := f.Account(user)
+			if a != nil {
+				user = a.Username
+			}
+			if a != nil && a.Auth == config.AuthSession {
 				// End the session on the wiki, as the browser's log out does;
 				// the account is forgotten either way.
 				c, err := cmdutil.NewClient(siteAPI(cfg, host), a)
