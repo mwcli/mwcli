@@ -21,34 +21,40 @@ import (
 var viewFields = []string{
 	"userid", "name", "editcount", "registration", "groups", "blocked",
 	"blockid", "blockedby", "blockedtimestamp", "blockexpiry", "blockreason",
-	"blockpartial", "blocknocreate",
+	"blockpartial", "blocknocreate", "blockcomponents",
 }
 
 // userView is a user as `mw user view --json` prints it. The block fields are
-// null when the user is not blocked.
+// null when the user is not blocked; blockid is also null when several blocks
+// apply, which blockcomponents lists.
 type userView struct {
-	UserID           int      `json:"userid"`
-	Name             string   `json:"name"`
-	EditCount        int      `json:"editcount"`
-	Registration     *string  `json:"registration"`
-	Groups           []string `json:"groups"`
-	Blocked          bool     `json:"blocked"`
-	BlockID          *int     `json:"blockid"`
-	BlockedBy        *string  `json:"blockedby"`
-	BlockedTimestamp *string  `json:"blockedtimestamp"`
-	BlockExpiry      *string  `json:"blockexpiry"`
-	BlockReason      *string  `json:"blockreason"`
-	BlockPartial     *bool    `json:"blockpartial"`
-	BlockNoCreate    *bool    `json:"blocknocreate"`
+	UserID           int         `json:"userid"`
+	Name             string      `json:"name"`
+	EditCount        int         `json:"editcount"`
+	Registration     *string     `json:"registration"`
+	Groups           []string    `json:"groups"`
+	Blocked          bool        `json:"blocked"`
+	BlockID          *int        `json:"blockid"`
+	BlockedBy        *string     `json:"blockedby"`
+	BlockedTimestamp *string     `json:"blockedtimestamp"`
+	BlockExpiry      *string     `json:"blockexpiry"`
+	BlockReason      *string     `json:"blockreason"`
+	BlockPartial     *bool       `json:"blockpartial"`
+	BlockNoCreate    *bool       `json:"blocknocreate"`
+	BlockComponents  []api.Block `json:"blockcomponents"`
 }
 
 func newUserView(u api.User) userView {
 	v := userView{UserID: u.UserID, Name: u.Name, EditCount: u.EditCount, Registration: u.Registration, Groups: u.Groups}
-	if u.BlockID != 0 {
+	if u.Blocked() {
 		v.Blocked = true
-		v.BlockID, v.BlockedBy, v.BlockedTimestamp = &u.BlockID, &u.BlockedBy, &u.BlockedTimestamp
+		if u.BlockID != 0 {
+			v.BlockID = &u.BlockID
+		}
+		v.BlockedBy, v.BlockedTimestamp = &u.BlockedBy, &u.BlockedTimestamp
 		v.BlockExpiry, v.BlockReason = &u.BlockExpiry, &u.BlockReason
 		v.BlockPartial, v.BlockNoCreate = &u.BlockPartial, &u.BlockNoCreate
+		v.BlockComponents = u.BlockComponents
 	}
 	return v
 }
@@ -190,29 +196,46 @@ func printUser(ios *iostreams.IOStreams, u api.User) error {
 		{"Edits", cmdutil.Thousands(int64(u.EditCount))},
 		{"Groups", groups},
 	}
-	if u.BlockID == 0 {
+	if !u.Blocked() {
 		rows = append(rows, []string{"Blocked", "no"})
 		return cmdutil.WriteTable(ios.Out, rows)
 	}
-	block := "yes, by " + u.BlockedBy
-	if u.BlockedTimestamp != "" {
-		block += " on " + cmdutil.ShortTime(u.BlockedTimestamp)
+	if len(u.BlockComponents) > 0 {
+		rows = append(rows, []string{"Blocked", fmt.Sprintf("yes, %d blocks", len(u.BlockComponents))})
+		for i, b := range u.BlockComponents {
+			line := blockLine(b) + ", expires " + expiry(b.BlockExpiry)
+			if b.BlockReason != "" {
+				line += ": " + cmdutil.OneLine(b.BlockReason)
+			}
+			rows = append(rows, []string{fmt.Sprintf("Block %d", i+1), line})
+		}
+		return cmdutil.WriteTable(ios.Out, rows)
 	}
-	var kinds []string
-	if u.BlockPartial {
-		kinds = append(kinds, "partial")
-	}
-	if u.BlockNoCreate {
-		kinds = append(kinds, "no account creation")
-	}
-	if len(kinds) > 0 {
-		block += " (" + strings.Join(kinds, ", ") + ")"
-	}
-	rows = append(rows, []string{"Blocked", block}, []string{"Block expires", expiry(u.BlockExpiry)})
+	top := api.Block{BlockedBy: u.BlockedBy, BlockedTimestamp: u.BlockedTimestamp, BlockPartial: u.BlockPartial, BlockNoCreate: u.BlockNoCreate}
+	rows = append(rows, []string{"Blocked", "yes, " + blockLine(top)}, []string{"Block expires", expiry(u.BlockExpiry)})
 	if u.BlockReason != "" {
 		rows = append(rows, []string{"Block reason", cmdutil.OneLine(u.BlockReason)})
 	}
 	return cmdutil.WriteTable(ios.Out, rows)
+}
+
+// blockLine shows who made a block, when and what kind it is.
+func blockLine(b api.Block) string {
+	line := "by " + b.BlockedBy
+	if b.BlockedTimestamp != "" {
+		line += " on " + cmdutil.ShortTime(b.BlockedTimestamp)
+	}
+	var kinds []string
+	if b.BlockPartial {
+		kinds = append(kinds, "partial")
+	}
+	if b.BlockNoCreate {
+		kinds = append(kinds, "no account creation")
+	}
+	if len(kinds) > 0 {
+		line += " (" + strings.Join(kinds, ", ") + ")"
+	}
+	return line
 }
 
 // printUserRaw prints one field a line, name and value separated by a tab.
@@ -227,13 +250,14 @@ func printUserRaw(w io.Writer, u api.User) error {
 		{"registration", registration},
 		{"editcount", strconv.Itoa(u.EditCount)},
 		{"groups", strings.Join(u.Groups, ",")},
-		{"blocked", strconv.FormatBool(u.BlockID != 0)},
+		{"blocked", strconv.FormatBool(u.Blocked())},
 		{"blockedby", u.BlockedBy},
 		{"blockedtimestamp", u.BlockedTimestamp},
 		{"blockexpiry", u.BlockExpiry},
 		{"blockreason", u.BlockReason},
 		{"blockpartial", strconv.FormatBool(u.BlockPartial)},
 		{"blocknocreate", strconv.FormatBool(u.BlockNoCreate)},
+		{"blockcomponents", strconv.Itoa(len(u.BlockComponents))},
 	} {
 		if _, err := fmt.Fprintf(w, "%s\t%s\n", kv[0], cmdutil.TSVField(kv[1])); err != nil {
 			return err

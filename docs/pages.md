@@ -90,7 +90,7 @@ mw user view Example
 mw user view Example --json editcount,groups,blocked
 ```
 
-The JSON fields are named as in the MediaWiki API (`list=users`): `userid`, `name`, `editcount`, `registration`, `groups`, `blockid`, `blockedby`, `blockedtimestamp`, `blockexpiry`, `blockreason`, `blockpartial` and `blocknocreate`, and `blocked`, which tells whether the user is blocked now. `registration` is `null` when the wiki does not know it, as for some old accounts, and the block fields are `null` when the user is not blocked.
+The JSON fields are named as in the MediaWiki API (`list=users`): `userid`, `name`, `editcount`, `registration`, `groups`, `blockid`, `blockedby`, `blockedtimestamp`, `blockexpiry`, `blockreason`, `blockpartial`, `blocknocreate` and `blockcomponents`, and `blocked`, which tells whether the user is blocked now. `registration` is `null` when the wiki does not know it, as for some old accounts, and the block fields are `null` when the user is not blocked. When several blocks apply, the wiki lists each in `blockcomponents` and may give no `blockid`; the terminal view then shows one line per block.
 
 A name with no account, or one that cannot be a user name, is an error. An IP address has no account either; `mw user contribs` lists its edits.
 

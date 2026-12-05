@@ -299,6 +299,12 @@ func (w *fakeWiki) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			"Jmnote":  map[string]any{"userid": 7, "name": "Jmnote", "editcount": 1234, "registration": "2012-01-01T03:30:58Z", "groups": []string{"sysop", "*", "user", "autoconfirmed"}},
 			"Spammer": map[string]any{"userid": 9, "name": "Spammer", "editcount": 4, "registration": "2026-12-01T14:07:49Z", "groups": []string{"*", "user"}, "blockid": 5, "blockedby": "Jmnote", "blockedtimestamp": "2026-12-05T03:00:00Z", "blockexpiry": "infinite", "blockreason": "Spam\tlinks", "blockpartial": false, "blocknocreate": true},
 			"Old":     map[string]any{"userid": 2, "name": "Old", "editcount": 0, "registration": nil, "groups": []string{"*", "user"}},
+			"Multi": map[string]any{"userid": 11, "name": "Multi", "editcount": 2, "registration": "2026-12-02T00:00:00Z", "groups": []string{"*", "user"},
+				"blockid": nil, "blockedby": "", "blockexpiry": "infinite", "blockreason": "", "blockpartial": false, "blocknocreate": true,
+				"blockcomponents": []any{
+					map[string]any{"blockid": 1, "blockedby": "Jmnote", "blockedtimestamp": "2026-12-03T00:00:00Z", "blockexpiry": "2026-12-10T00:00:00Z", "blockreason": "Spam", "blockpartial": true, "blocknocreate": false},
+					map[string]any{"blockid": 2, "blockedby": "Admin", "blockedtimestamp": "2026-12-04T00:00:00Z", "blockexpiry": "infinite", "blockreason": "", "blockpartial": false, "blocknocreate": true},
+				}},
 		}
 		name := strings.ReplaceAll(p("ususers"), "_", " ")
 		if u, ok := users[name]; ok {
@@ -3016,7 +3022,7 @@ func TestUserView(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	assert.Equal(t, "name\tSpammer\nuserid\t9\nregistration\t2026-12-01T14:07:49Z\neditcount\t4\ngroups\t*,user\n"+
 		"blocked\ttrue\nblockedby\tJmnote\nblockedtimestamp\t2026-12-05T03:00:00Z\nblockexpiry\tinfinite\nblockreason\tSpam links\n"+
-		"blockpartial\tfalse\nblocknocreate\ttrue\n", out)
+		"blockpartial\tfalse\nblocknocreate\ttrue\nblockcomponents\t0\n", out)
 	assert.Equal(t, "Spammer", e.wiki.lists[0].Get("ususers"))
 	assert.Equal(t, "registration|editcount|groups|blockinfo", e.wiki.lists[0].Get("usprop"))
 
@@ -3045,6 +3051,18 @@ func TestUserView(t *testing.T) {
 	`), out)
 	out, stderr, code = e.run("", "user", "view", "Old", "--wiki", e.api)
 	require.Equal(t, 0, code, stderr)
+	out2, stderr, code := e.run("", "user", "view", "Multi", "--wiki", e.api)
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "\x1b[1mMulti\x1b[0m\n"+heredoc.Doc(`
+
+		User ID     11
+		Registered  2026-12-02 00:00 UTC
+		Edits       2
+		Groups      none
+		Blocked     yes, 2 blocks
+		Block 1     by Jmnote on 2026-12-03 00:00 (partial), expires 2026-12-10 00:00: Spam
+		Block 2     by Admin on 2026-12-04 00:00 (no account creation), expires never
+	`), out2)
 	assert.Contains(t, out, "Registered  unknown\n")
 	assert.Contains(t, out, "Edits       0\n")
 	e.stdoutTTY = false
@@ -3055,6 +3073,19 @@ func TestUserView(t *testing.T) {
 	out, stderr, code = e.run("", "user", "view", "Spammer", "--wiki", e.api, "--json", "blocked,blockid,blockexpiry,blockpartial,blocknocreate,groups")
 	require.Equal(t, 0, code, stderr)
 	assert.JSONEq(t, `{"blocked":true,"blockid":5,"blockexpiry":"infinite","blockpartial":false,"blocknocreate":true,"groups":["*","user"]}`, out)
+
+	out, stderr, code = e.run("", "user", "view", "Multi", "--wiki", e.api, "--json", "blocked,blockid,blockexpiry,blockcomponents")
+	require.Equal(t, 0, code, stderr)
+	assert.JSONEq(t, `{"blocked":true,"blockid":null,"blockexpiry":"infinite","blockcomponents":[
+		{"blockid":1,"blockedby":"Jmnote","blockedtimestamp":"2026-12-03T00:00:00Z","blockexpiry":"2026-12-10T00:00:00Z","blockreason":"Spam","blockpartial":true,"blocknocreate":false},
+		{"blockid":2,"blockedby":"Admin","blockedtimestamp":"2026-12-04T00:00:00Z","blockexpiry":"infinite","blockreason":"","blockpartial":false,"blocknocreate":true}]}`, out)
+	out, stderr, code = e.run("", "user", "view", "Multi", "--wiki", e.api)
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, out, "blocked\ttrue\n")
+	assert.Contains(t, out, "blockcomponents\t2\n")
+	out, stderr, code = e.run("", "user", "view", "Old", "--wiki", e.api, "--json", "blockcomponents")
+	require.Equal(t, 0, code, stderr)
+	assert.JSONEq(t, `{"blockcomponents":null}`, out)
 
 	e.wiki.lists = nil
 	out, stderr, code = e.run("", "user", "view", "Jmnote", "--wiki", e.api, "--json", "name", "--jq", ".name")
