@@ -13,7 +13,6 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -132,8 +131,15 @@ func (s *Site) IndexURL(params url.Values) string {
 	if err != nil {
 		u = &url.URL{Path: s.API}
 	}
-	dir, _ := path.Split(u.Path)
-	u.Path, u.RawPath = dir+"index.php", ""
+	// The last segment, api.php, becomes index.php. The escaped path keeps
+	// an escaped slash such as %2F within the script path.
+	escaped := strings.TrimRight(u.EscapedPath(), "/")
+	escaped = escaped[:strings.LastIndex(escaped, "/")+1] + "index.php"
+	if unescaped, err := url.PathUnescape(escaped); err == nil {
+		u.Path, u.RawPath = unescaped, escaped
+	} else {
+		u.Path, u.RawPath = escaped, ""
+	}
 	q := u.Query()
 	for k, v := range params {
 		q[k] = v

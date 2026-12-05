@@ -652,6 +652,9 @@ func TestPageURLKeepsTheQueryOfTheAPI(t *testing.T) {
 	assert.Equal(t, "https://wiki.example.org/w/index.php?title=Special%3AVersion", s.PageURL("Special:Version"))
 	assert.Equal(t, "https://wiki.example.org/w/index.php", s.IndexURL(nil))
 	assert.Equal(t, "http://wiki.example.org:8080/index.php?title=A+B", (&Site{API: "http://wiki.example.org:8080/api.php"}).PageURL("A B"))
+	assert.Equal(t, "https://wiki.example.org/w/index.php?title=Main_Page", (&Site{API: "https://wiki.example.org/w/api.php/"}).PageURL("Main_Page"), "a trailing slash is not a directory")
+	assert.Equal(t, "https://wiki.example.org/a%2Fb/index.php?title=Main_Page", (&Site{API: "https://wiki.example.org/a%2Fb/api.php"}).PageURL("Main_Page"), "the script path keeps its escaping")
+	assert.Equal(t, "https://wiki.example.org/index.php", (&Site{API: "https://wiki.example.org"}).IndexURL(nil))
 }
 
 func TestSaveKeepsExplicitAPIOfPattern(t *testing.T) {
