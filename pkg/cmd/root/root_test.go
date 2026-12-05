@@ -778,6 +778,28 @@ func (w *fakeWiki) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			send(map[string]any{"upload": map[string]any{"result": "Success", "filename": strings.ReplaceAll(req.Filename, " ", "_"),
 				"imageinfo": map[string]any{"url": "//fake.test/images/" + strings.ReplaceAll(req.Filename, " ", "_") + "?utm_source=fake&utm_content=original"}}})
 		}
+	case p("action") == "block" || p("action") == "unblock":
+		w.writes = append(w.writes, r.Form)
+		if p("assert") != "user" || !authed {
+			send(map[string]any{"error": map[string]string{"code": "assertuserfailed", "info": "not logged in"}})
+			return
+		}
+		switch {
+		case p("user") == "Nobody":
+			send(map[string]any{"error": map[string]string{"code": "nosuchuser", "info": "The user \"Nobody\" does not exist."}})
+		case p("action") == "block" && p("user") == "Blocked" && p("reblock") == "":
+			send(map[string]any{"error": map[string]string{"code": "alreadyblocked", "info": "\"Blocked\" is already blocked."}})
+		case p("action") == "unblock" && p("user") != "Blocked":
+			send(map[string]any{"error": map[string]string{"code": "cantunblock", "info": "The block you are trying to remove does not exist."}})
+		case p("action") == "unblock":
+			send(map[string]any{"unblock": map[string]any{"id": 12, "user": p("user"), "reason": p("reason")}})
+		default:
+			expiry := "infinite"
+			if p("expiry") != "infinite" {
+				expiry = "2026-12-13T00:00:00Z"
+			}
+			send(map[string]any{"block": map[string]any{"user": p("user"), "userID": 9, "expiry": expiry, "id": 12, "reason": p("reason")}})
+		}
 	case p("action") == "move" || p("action") == "delete":
 		w.writes = append(w.writes, r.Form)
 		if p("assert") != "user" || !authed {
@@ -2494,6 +2516,91 @@ func TestPageRollback(t *testing.T) {
 		_, _, code = e.run("", append([]string{"page", "rollback", "--wiki", e.api}, args...)...)
 		assert.Equal(t, 2, code, args)
 	}
+}
+
+func TestUserBlock(t *testing.T) {
+	e := newEnv(t)
+	_, stderr, code := e.run("", "user", "block", "--wiki", e.api, "Spammer", "--yes")
+	assert.Equal(t, 4, code)
+	assert.Contains(t, stderr, "not logged in")
+
+	e.login()
+	_, stderr, code = e.run("", "user", "block", "--wiki", e.api, "Spammer")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, stderr, "--yes required when not running interactively")
+	assert.Empty(t, e.wiki.writes)
+
+	_, stderr, code = e.run("", "user", "block", "--wiki", e.api, "Spam_mer", "--yes", "--reason", "Spam", "--no-create", "--autoblock")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "✓ Blocked Spam mer on "+e.host+" (expires never)\n", stderr)
+	w := e.wiki.writes[len(e.wiki.writes)-1]
+	assert.Equal(t, "Spam mer", w.Get("user"))
+	assert.Equal(t, "infinite", w.Get("expiry"))
+	assert.Equal(t, "Spam", w.Get("reason"))
+	assert.Equal(t, "tok+\\", w.Get("token"))
+	for k, want := range map[string]bool{"nocreate": true, "autoblock": true, "noemail": false, "allowusertalk": false, "reblock": false} {
+		assert.Equal(t, want, w.Has(k), k)
+	}
+
+	_, stderr, code = e.run("", "user", "block", "--wiki", e.api, "Spammer", "--yes", "--expiry", "1 week", "--no-email", "--allow-talk")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "(expires 2026-12-13T00:00:00Z)")
+	w = e.wiki.writes[len(e.wiki.writes)-1]
+	assert.Equal(t, "1 week", w.Get("expiry"))
+	assert.Equal(t, "1", w.Get("noemail"))
+	assert.Equal(t, "1", w.Get("allowusertalk"))
+
+	_, stderr, code = e.run("", "user", "block", "--wiki", e.api, "Blocked", "--yes")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "user is already blocked: Blocked on "+e.host+"; to replace the block, add --reblock")
+	_, stderr, code = e.run("", "user", "block", "--wiki", e.api, "Blocked", "--yes", "--reblock")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "1", e.wiki.writes[len(e.wiki.writes)-1].Get("reblock"))
+
+	_, stderr, code = e.run("", "user", "block", "--wiki", e.api, "Nobody", "--yes")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "user does not exist: Nobody on "+e.host)
+
+	n := len(e.wiki.writes)
+	e.interactive = true
+	_, stderr, code = e.run("Spam\n", "user", "block", "--wiki", e.api, "Spammer")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "Type Spammer to block them on "+e.host+": ")
+	assert.Contains(t, stderr, "the name did not match; nobody was blocked")
+	assert.Len(t, e.wiki.writes, n)
+	_, stderr, code = e.run("Spammer\n", "user", "block", "--wiki", e.api, "Spammer")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "✓ Blocked Spammer on "+e.host)
+	e.interactive = false
+
+	for _, arg := range []string{" ", "A|B"} {
+		_, _, code = e.run("", "user", "block", "--wiki", e.api, arg, "--yes")
+		assert.Equal(t, 2, code, arg)
+	}
+}
+
+func TestUserUnblock(t *testing.T) {
+	e := newEnv(t)
+	_, stderr, code := e.run("", "user", "unblock", "--wiki", e.api, "Blocked")
+	assert.Equal(t, 4, code)
+	assert.Contains(t, stderr, "not logged in")
+
+	e.login()
+	_, stderr, code = e.run("", "user", "unblock", "--wiki", e.api, "Blocked", "--reason", "Appeal accepted")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "✓ Unblocked Blocked on "+e.host+"\n", stderr)
+	w := e.wiki.writes[len(e.wiki.writes)-1]
+	assert.Equal(t, "Appeal accepted", w.Get("reason"))
+	assert.Equal(t, "tok+\\", w.Get("token"))
+
+	_, stderr, code = e.run("", "user", "unblock", "--wiki", e.api, "Spammer")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "user is not blocked: Spammer on "+e.host)
+	_, stderr, code = e.run("", "user", "unblock", "--wiki", e.api, "Nobody")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "user does not exist: Nobody on "+e.host)
+	_, _, code = e.run("", "user", "unblock", "--wiki", e.api, " ")
+	assert.Equal(t, 2, code)
 }
 
 func TestAPIREST(t *testing.T) {

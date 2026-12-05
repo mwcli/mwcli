@@ -94,6 +94,18 @@ The JSON fields are named as in the MediaWiki API (`list=users`): `userid`, `nam
 
 A name with no account, or one that cannot be a user name, is an error. An IP address has no account either; `mw user contribs` lists its edits.
 
+## Blocking users
+
+`mw user block USER` blocks a user or an IP address from editing for `--expiry`, by default `infinite`: a duration such as `1 week` or `31 hours`, or a time such as `2026-12-31`. The options follow the block form of the wiki: `--no-create` also stops account creation, `--autoblock` blocks the IP addresses the user edits from, `--no-email` stops them from emailing other users, and `--allow-talk` lets them still edit their own talk page, which a block otherwise stops. A user who is blocked already is an error; `--reblock` replaces the block. On a terminal mw asks to type the user name to confirm, and in a script `--yes` is needed.
+
+`mw user unblock USER` lifts a block; a user who is not blocked is an error. Both take `--reason`, shown in the log, and need the block right (the `blockusers` grant of a token). `mw user view` shows the block.
+
+```sh
+mw user block Example --reason 'Spam' --no-create --autoblock
+mw user view Example --json blocked,blockexpiry
+mw user unblock Example --reason 'Appeal accepted'
+```
+
 ## Logs
 
 `mw log list` lists the entries of the wiki's logs, newest first: time in UTC, type and action (such as `delete/restore`), who made the entry, the page it is about, details and the comment. Details are shown for moves (`→ New title`), blocks (`1 year (nocreate)`) and protections carried over by a move (`← Old title`). A value hidden on the wiki is shown as `(hidden)`. On a terminal the columns line up and long comments are shortened; in a pipe each line is the log ID, the time in ISO 8601, type/action, user, page, details and the full comment, separated by tabs.

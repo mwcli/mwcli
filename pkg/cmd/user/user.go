@@ -19,6 +19,8 @@ func NewCmdUser(f *cmdutil.Factory) *cobra.Command {
 	}
 	cmd.AddCommand(newCmdContribs(f))
 	cmd.AddCommand(newCmdView(f))
+	cmd.AddCommand(newCmdBlock(f))
+	cmd.AddCommand(newCmdUnblock(f))
 	return cmd
 }
 
