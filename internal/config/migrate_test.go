@@ -30,6 +30,7 @@ logins:
         auth: oauth2
         credential_ref: carol-ref
   wiki.example.net:
+    user: Jane_Doe
     users:
       Jane_Doe:
         auth: session
@@ -227,4 +228,30 @@ func TestFarmsThroughAliasAreDetected(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("v: &v 3\nversion: *v\n"), 0o600))
 	_, err = LoadDir(dir)
 	assert.ErrorContains(t, err, "newer than this mw supports", "a version through an alias counts")
+}
+
+func TestMigrationRefusesLoginWithoutActiveAccount(t *testing.T) {
+	for name, login := range map[string]string{
+		"no user":      "",
+		"unknown user": "    user: Carol\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, configFile)
+			old := "farms:\n  docs:\n    - host: wiki.example.org\nlogins:\n  docs:\n" + login + "    users:\n      Alice:\n        auth: session\n      Bob:\n        auth: session\n"
+			require.NoError(t, os.WriteFile(path, []byte(old), 0o600))
+			_, err := LoadDir(dir)
+			assert.ErrorContains(t, err, `login "docs" has no active account`)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, old, string(data))
+			assert.NoFileExists(t, path+".v1.bak")
+		})
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte("logins:\n  docs:\n    users: {}\n"), 0o600))
+	_, err := LoadDir(dir)
+	assert.NoError(t, err, "a login with no accounts needs no active one")
 }

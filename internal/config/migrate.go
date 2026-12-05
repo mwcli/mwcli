@@ -49,6 +49,16 @@ func fileVersion(b []byte) (int, error) {
 	return Version, nil
 }
 
+// hasAccount reports whether users has an account.
+func hasAccount(users map[string]*Account) bool {
+	for _, a := range users {
+		if a != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveAlias returns the node an alias such as *farms points at.
 func resolveAlias(n *yaml.Node) *yaml.Node {
 	for n.Kind == yaml.AliasNode && n.Alias != nil {
@@ -112,7 +122,9 @@ func (c *Config) migrate(b []byte, locked bool) ([]byte, error) {
 // which account, a request uses. Users are sorted by name too, as version 1
 // kept them in a map. Farms and logins are matched by exact name, as in
 // version 1; names that differ only in case are refused by the check below.
-// Credential references stay, so accounts in the system keyring keep working.
+// A login whose user names none of its accounts, which version 1 left
+// without an active account, is refused instead of making its first account
+// active. Credential references stay, so accounts in the system keyring keep working.
 // The result is checked as LoadDir checks it, so a file that would not load is
 // not written.
 func migrateV1(b []byte) ([]byte, error) {
@@ -141,6 +153,11 @@ func migrateV1(b []byte) ([]byte, error) {
 	for _, name := range names {
 		f := &Farm{Name: name, Sites: old.Farms[name]}
 		if login := old.Logins[name]; login != nil {
+			// Version 1 used no account when user was empty or named no
+			// account, and version 2 would use the first one.
+			if a := login.Users[login.User]; a == nil && hasAccount(login.Users) {
+				return nil, fmt.Errorf("login %q has no active account; set user: to one of its users, or remove the users it should not use, and run mw again", name)
+			}
 			f.User = login.User
 			users := make([]string, 0, len(login.Users))
 			for user := range login.Users {

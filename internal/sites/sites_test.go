@@ -146,10 +146,12 @@ func TestForAPIKeepsVersion1FarmAfterMigration(t *testing.T) {
       aliases: [alpha-wiki]
 logins:
   zeta:
+    user: Zed
     users:
       Zed:
         auth: session
   alpha:
+    user: Al
     users:
       Al:
         auth: session
