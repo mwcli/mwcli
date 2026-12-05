@@ -294,7 +294,6 @@ func LoadDir(dir string) (*Config, error) {
 			continue
 		}
 		cleaned := make([]*Account, 0, len(farm.Users))
-		seen := make(map[string]int, len(farm.Users))
 		for _, account := range farm.Users {
 			if account == nil {
 				continue
@@ -308,21 +307,9 @@ func LoadDir(dir string) (*Config, error) {
 			if account.CredentialRef == "" && hasSecrets(account.secrets()) {
 				account.InsecureStorage = true
 			}
-			if pos, ok := seen[account.Username]; ok {
-				cleaned[pos] = account
-				continue
-			}
-			seen[account.Username] = len(cleaned)
 			cleaned = append(cleaned, account)
 		}
 		farm.Users = cleaned
-		if len(farm.Users) == 0 {
-			farm.User = ""
-		} else if a := farm.Account(farm.User); a != nil {
-			farm.User = a.Username
-		} else {
-			farm.User = ""
-		}
 		if farm.Name == "" {
 			if len(farm.Sites) == 0 && len(farm.Users) == 0 && farm.Site == "" {
 				continue
@@ -346,7 +333,33 @@ func LoadDir(dir string) (*Config, error) {
 	if err := c.loadCredentials(); err != nil {
 		return nil, err
 	}
+	for _, farm := range c.Farms {
+		farm.mergeDuplicateUsers()
+	}
 	return c, nil
+}
+
+// mergeDuplicateUsers keeps one account per user name, after credentials are
+// loaded: the later entry, unless only the earlier one has credentials.
+func (f *Farm) mergeDuplicateUsers() {
+	merged := make([]*Account, 0, len(f.Users))
+	seen := make(map[string]int, len(f.Users))
+	for _, account := range f.Users {
+		if pos, ok := seen[account.Username]; ok {
+			if hasSecrets(account.secrets()) || !hasSecrets(merged[pos].secrets()) {
+				merged[pos] = account
+			}
+			continue
+		}
+		seen[account.Username] = len(merged)
+		merged = append(merged, account)
+	}
+	f.Users = merged
+	if a := f.Account(f.User); a != nil {
+		f.User = a.Username
+	} else {
+		f.User = ""
+	}
 }
 
 // Save writes config.yml with owner-only permissions. Credentials go in the

@@ -338,3 +338,29 @@ func TestUsernameUnderscoresMatchSpaces(t *testing.T) {
 	assert.Equal(t, "Bob", next)
 	assert.Nil(t, f.Account("Jane Doe"))
 }
+
+func TestUsernameMergeKeepsAccountWithKeyringCredentials(t *testing.T) {
+	keyring.MockInit()
+	goodRef := credentialRef("wiki", "Jane Doe")
+	require.NoError(t, keyring.Set(keyringService, goodRef, `{"oauth_token":"good"}`))
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte("farms:\n  - name: wiki\n    users:\n      - username: Jane Doe\n        auth: oauth2\n        credential_ref: "+goodRef+"\n      - username: Jane_Doe\n        auth: oauth2\n        credential_ref: missing\n"), 0o600))
+
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	a := c.Farm("wiki").Account("Jane_Doe")
+	require.NotNil(t, a)
+	assert.Equal(t, "good", a.OAuthToken)
+	require.Len(t, c.Farm("wiki").Users, 1)
+
+	require.NoError(t, c.Save())
+	data, err := keyring.Get(keyringService, goodRef)
+	require.NoError(t, err)
+	assert.Contains(t, data, "good")
+	reloaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	_, a, ok := reloaded.ActiveAccount("wiki")
+	require.True(t, ok)
+	assert.Equal(t, "good", a.OAuthToken)
+}
