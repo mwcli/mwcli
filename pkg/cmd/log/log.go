@@ -65,7 +65,9 @@ func newCmdList(f *cmdutil.Factory) *cobra.Command {
 			user's blocks are entries about the user page: --type block --title
 			User:Example.
 
-			--web opens Special:Log with the same filters; it has no --namespace.
+			--web opens Special:Log with the same type, user and page. It takes no
+			action, as Special:Log filters by groups of actions that the wiki sets up
+			and that need not match one action, and no --namespace.
 		`),
 		Example: heredoc.Doc(`
 			$ mw log list --type delete/delete --title 'Old page'
@@ -91,6 +93,9 @@ func newCmdList(f *cmdutil.Factory) *cobra.Command {
 				return err
 			}
 			if action != "" {
+				if web {
+					return cmdutil.FlagErrorf("--web takes --type TYPE without an action; Special:Log filters by groups of actions the wiki sets up, so list %s/%s without --web", logType, action)
+				}
 				opts.Action = logType + "/" + action
 			} else {
 				opts.Type = logType
@@ -112,7 +117,7 @@ func newCmdList(f *cmdutil.Factory) *cobra.Command {
 			}
 			if web {
 				q := url.Values{"title": {"Special:Log"}}
-				for k, v := range map[string]string{"type": logType, "subtype": action, "user": opts.User, "page": opts.Title} {
+				for k, v := range map[string]string{"type": logType, "user": opts.User, "page": opts.Title} {
 					if v != "" {
 						q.Set(k, v)
 					}

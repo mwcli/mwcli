@@ -2972,9 +2972,14 @@ func TestLogList(t *testing.T) {
 		{"logid":7,"params":null,"tags":[],"actionhidden":true,"userhidden":true,"commenthidden":true,"user":""}
 	]`, out)
 
-	_, stderr, code = e.run("", "log", "list", "--wiki", e.api, "--type", "delete/restore", "--user", "Jane Doe", "--title", "Main Page", "--web")
+	_, stderr, code = e.run("", "log", "list", "--wiki", e.api, "--type", "delete", "--user", "Jane Doe", "--title", "Main Page", "--web")
 	require.Equal(t, 0, code, stderr)
-	assert.Equal(t, e.base+"/w/index.php?page=Main+Page&subtype=restore&title=Special%3ALog&type=delete&user=Jane+Doe", e.browsed)
+	assert.Equal(t, e.base+"/w/index.php?page=Main+Page&title=Special%3ALog&type=delete&user=Jane+Doe", e.browsed)
+	e.browsed = ""
+	_, stderr, code = e.run("", "log", "list", "--wiki", e.api, "--type", "delete/delete_redir2", "--web")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, stderr, "--web takes --type TYPE without an action")
+	assert.Empty(t, e.browsed, "an action is not widened to its type in the browser")
 	_, stderr, code = e.run("", "log", "list", "--wiki", e.api, "--web")
 	require.Equal(t, 0, code, stderr)
 	assert.Equal(t, e.base+"/w/index.php?title=Special%3ALog", e.browsed)

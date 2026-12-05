@@ -87,7 +87,7 @@ The JSON fields are named as in the MediaWiki API (`list=usercontribs`): `revid`
 
 - `--type` takes a log type such as `delete`, `block`, `move` or `upload`, or a type and action such as `delete/restore`. The type `delete` also has restorations; `delete/delete` is deletions only. The wiki checks the types and actions it has.
 - `--user` is who made the entries and `--title` the page they are about. A user's blocks are entries about the user page: `--type block --title User:Example`.
-- `--namespace` (`-n`) keeps one namespace, `-L` sets how many entries (30 by default), and `--web` opens `Special:Log` with the same type, action, user and page. `Special:Log` has no namespace filter, so `--web` does not take `--namespace`.
+- `--namespace` (`-n`) keeps one namespace, `-L` sets how many entries (30 by default), and `--web` opens `Special:Log` with the same type, user and page. `--web` takes no action and no `--namespace`: `Special:Log` filters by groups of actions that each wiki sets up, which need not match one action (a group `delete_redir` may also hold `delete_redir2`), and it has no namespace filter. List those without `--web`.
 
 ```sh
 mw log list --type delete/delete --title 'Old page'
