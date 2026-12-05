@@ -27,8 +27,8 @@ func newCmdDownload(f *cmdutil.Factory) *cobra.Command {
 			Save the latest revision of pages as files, fifty pages a request. Name the
 			pages as arguments, read them one per line from standard input with -, or
 			choose them as 'mw page list' does: --prefix, --category, --search,
-			--links-to, --embeds, --redirects-to, --filter-redirects, --namespace and
-			--limit.
+			--links-to, --embeds, --redirects-to, --external-link, --filter-redirects,
+			--namespace and --limit.
 
 			--follow-redirects resolves redirects to their target page when fetching
 			content, and with --links-to also includes pages linking through redirects.

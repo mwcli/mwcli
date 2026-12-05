@@ -30,8 +30,11 @@ mw page view 'Alias' --follow-redirects
 | `--links-to TITLE` | pages that link to `TITLE` | `list=backlinks` |
 | `--embeds TITLE` | pages that transclude `TITLE`, such as a template | `list=embeddedin` |
 | `--redirects-to TITLE` | pages that redirect to `TITLE` | `prop=redirects` |
+| `--external-link URL` | pages that link to the external `URL`, each page once; `https://example.org` matches that scheme only, `example.org` matches http and https, `*.example.org` takes in subdomains, and a path matches links that start with it | `list=exturlusage` |
 
 `--filter-redirects all|redirects|nonredirects` (`all` by default) filters redirects with `--prefix`, `--links-to`, `--embeds` or no source. With `--links-to`, `--follow-redirects` also lists pages that link to `TITLE` through redirects.
+
+To see which links of a page matched `--external-link`, ask the API: `mw api action=query list=exturlusage euquery=example.org euprop='title|url'`.
 
 `-n`, `--namespace ID` limits the list to one namespace; `-L`, `--limit` sets the most pages (30 by default), fetched across as many requests as needed. `--json` takes `title`, `pageid` and `ns` and prints an array; `--jq` filters it.
 
@@ -40,12 +43,13 @@ mw page list --category 'Living people' -L 100
 mw page list --prefix 'Help:Edit'
 mw page list --embeds 'Template:Infobox' --namespace 0 --json title --jq '.[].title'
 mw page list --redirects-to 'Main Page'
+mw page list --external-link '*.example.org' --json title,pageid
 mw page list --links-to 'Main Page' --follow-redirects --filter-redirects nonredirects
 ```
 
 ## Downloading pages
 
-`mw page download` saves the latest revision of pages as files, asking the wiki for fifty pages a request. Name the pages as arguments, give `-` to read titles from standard input one per line, or choose them with the sources of `mw page list` (`--prefix`, `--category`, `--search`, `--links-to`, `--embeds`, `--redirects-to`, `--filter-redirects`, with `--namespace` and `-L`, 30 by default). `--follow-redirects` resolves redirects to their target pages when fetching content, saving each file under its target title and writing a target only once when multiple titles redirect to it; with `--links-to`, it also includes pages linking through redirects.
+`mw page download` saves the latest revision of pages as files, asking the wiki for fifty pages a request. Name the pages as arguments, give `-` to read titles from standard input one per line, or choose them with the sources of `mw page list` (`--prefix`, `--category`, `--search`, `--links-to`, `--embeds`, `--redirects-to`, `--external-link`, `--filter-redirects`, with `--namespace` and `-L`, 30 by default). `--follow-redirects` resolves redirects to their target pages when fetching content, saving each file under its target title and writing a target only once when multiple titles redirect to it; with `--links-to`, it also includes pages linking through redirects.
 
 ```sh
 mw page download 'Main Page' 'Help:Contents'

@@ -17,6 +17,7 @@ var listFields = []string{"title", "pageid", "ns"}
 // listFlags are the sources of pages `mw page list` and `mw page download` share.
 type listFlags struct {
 	prefix, category, search, linksTo, embeds, redirectsTo string
+	externalLink                                           string
 	filterRedirects                                        string
 	followRedirects                                        bool
 	namespace, limit                                       int
@@ -29,6 +30,7 @@ func (l *listFlags) add(cmd *cobra.Command, limitUsage, followUsage string) {
 	cmd.Flags().StringVar(&l.linksTo, "links-to", "", "Pages that link to `title`")
 	cmd.Flags().StringVar(&l.embeds, "embeds", "", "Pages that transclude `title`, such as a template")
 	cmd.Flags().StringVar(&l.redirectsTo, "redirects-to", "", "Pages that redirect to `title`")
+	cmd.Flags().StringVar(&l.externalLink, "external-link", "", "Pages that link to the external `url`, such as example.org or *.example.org/docs")
 	cmd.Flags().StringVar(&l.filterRedirects, "filter-redirects", "all", "Filter redirects: `mode` is all, redirects or nonredirects")
 	cmd.Flags().BoolVar(&l.followRedirects, "follow-redirects", false, followUsage)
 	cmd.Flags().IntVarP(&l.namespace, "namespace", "n", 0, "Limit the pages to one namespace `ID`")
@@ -51,6 +53,7 @@ func (l *listFlags) options(cmd *cobra.Command, allowFollowAll bool) (opts api.L
 		{"links-to", api.LinksTo, l.linksTo},
 		{"embeds", api.EmbeddedIn, l.embeds},
 		{"redirects-to", api.RedirectsTo, l.redirectsTo},
+		{"external-link", api.ExternalLink, l.externalLink},
 	} {
 		if cmd.Flags().Changed(s.flag) {
 			sources = append(sources, "--"+s.flag)
@@ -120,9 +123,16 @@ func newCmdList(f *cmdutil.Factory) *cobra.Command {
 		Long: heredoc.Doc(`
 			List page titles, one per line. Without a source, all pages are listed in
 			title order. Choose at most one source: --prefix, --category, --search,
-			--links-to, --embeds or --redirects-to. --namespace limits any of them to
-			one namespace ID. A --prefix may start with a namespace, such as Help:, which
-			picks that namespace.
+			--links-to, --embeds, --redirects-to or --external-link. --namespace limits
+			any of them to one namespace ID. A --prefix may start with a namespace, such
+			as Help:, which picks that namespace.
+
+			--external-link lists the pages that link to a URL, each page once. A URL
+			with a scheme, such as https://example.org/docs, matches that scheme only;
+			without one, http and https both match. *.example.org takes in its
+			subdomains, and a path matches the links that start with it. To see the
+			matching links themselves, use
+			mw api action=query list=exturlusage euquery=URL euprop='title|url'.
 
 			--filter-redirects filters redirects (all, redirects or nonredirects) with
 			--prefix, --links-to, --embeds or no source. With --links-to,
@@ -135,6 +145,7 @@ func newCmdList(f *cmdutil.Factory) *cobra.Command {
 			$ mw page list --search 'jq json' --json title,pageid
 			$ mw page list --embeds 'Template:Infobox' --namespace 0
 			$ mw page list --redirects-to 'Main Page'
+			$ mw page list --external-link '*.example.org' --json title,pageid
 			$ mw page list --links-to 'Main Page' --follow-redirects
 			$ mw page list --prefix 'Sand' --filter-redirects nonredirects
 		`),

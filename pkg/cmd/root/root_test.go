@@ -316,6 +316,13 @@ func (w *fakeWiki) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		send(map[string]any{"query": map[string]any{"users": []any{map[string]any{"name": name, "missing": true}}}})
+	case p("list") == "exturlusage":
+		w.lists = append(w.lists, r.Form)
+		send(map[string]any{"query": map[string]any{"exturlusage": []any{
+			map[string]any{"pageid": 21, "ns": 0, "title": "Ext A"},
+			map[string]any{"pageid": 21, "ns": 0, "title": "Ext A"},
+			map[string]any{"pageid": 22, "ns": 0, "title": "Ext B"},
+		}}})
 	case p("list") == "logevents":
 		w.lists = append(w.lists, r.Form)
 		if p("leuser") == "Nobody" {
@@ -2263,6 +2270,12 @@ func TestPageDownload(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	assert.Equal(t, []int{7}, e.wiki.batches)
 	assert.Equal(t, "Text of P7", read(filepath.Join("all", "P7.wiki")))
+	e.wiki.lists = nil
+	_, stderr, code = e.run("", "page", "download", "--wiki", e.api, "-D", filepath.Join(dir, "ext"), "--external-link", "example.org")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "example.org", e.wiki.lists[0].Get("euquery"))
+	assert.Equal(t, "Text of Ext A", read(filepath.Join("ext", "Ext A.wiki")))
+	assert.Equal(t, "Text of Ext B", read(filepath.Join("ext", "Ext B.wiki")))
 	e.wiki.batches = nil
 	var many []string
 	for i := range 120 {
@@ -3114,5 +3127,35 @@ func TestUserView(t *testing.T) {
 	for _, args := range [][]string{{"a|b"}, {" "}, {}, {"A", "B"}, {"Jmnote", "--web", "--json", "name"}} {
 		_, _, code = e.run("", append([]string{"user", "view", "--wiki", e.api}, args...)...)
 		assert.Equal(t, 2, code, args)
+	}
+}
+
+func TestPageListExternalLink(t *testing.T) {
+	e := newEnv(t)
+	out, stderr, code := e.run("", "page", "list", "--wiki", e.api, "--external-link", "https://*.example.org/docs", "-n", "0")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "Ext A\nExt B\n", out, "each page once")
+	q := e.wiki.lists[0]
+	assert.Equal(t, "https", q.Get("euprotocol"))
+	assert.Equal(t, "*.example.org/docs", q.Get("euquery"))
+	assert.Equal(t, "0", q.Get("eunamespace"))
+
+	out, stderr, code = e.run("", "page", "list", "--wiki", e.api, "--external-link", "example.org", "--json", "title,pageid,ns")
+	require.Equal(t, 0, code, stderr)
+	assert.JSONEq(t, `[{"title":"Ext A","pageid":21,"ns":0},{"title":"Ext B","pageid":22,"ns":0}]`, out)
+
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--external-link", " "}, "--external-link needs a value"},
+		{[]string{"--external-link", "x", "--links-to", "y"}, "specify only one of"},
+		{[]string{"--external-link", "x", "--prefix", "y"}, "specify only one of"},
+		{[]string{"--external-link", "x", "--filter-redirects", "redirects"}, "--filter-redirects cannot be used with --external-link"},
+		{[]string{"--external-link", "x", "--follow-redirects"}, "--follow-redirects can only be used with --links-to"},
+	} {
+		_, stderr, code := e.run("", append([]string{"page", "list", "--wiki", e.api}, c.args...)...)
+		assert.Equal(t, 2, code, c.args)
+		assert.Contains(t, stderr, c.want, c.args)
 	}
 }

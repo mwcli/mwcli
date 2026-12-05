@@ -924,12 +924,17 @@ const (
 	EmbeddedIn
 	// RedirectsTo lists the pages that redirect to a title.
 	RedirectsTo
+	// ExternalLink lists the pages that link to an external URL
+	// (list=exturlusage), each once. A URL such as https://example.org/a
+	// searches that protocol; without one, the wiki searches http and https.
+	// The URL may start with *. for subdomains.
+	ExternalLink
 )
 
 // ListOptions selects the pages ListPages returns.
 type ListOptions struct {
 	Source ListSource
-	// Value is the prefix, category, search query or title of the source.
+	// Value is the prefix, category, search query, title or URL of the source.
 	Value string
 	// Namespace limits the list to one namespace ID when not nil.
 	Namespace *int
@@ -977,6 +982,8 @@ func (c *Client) ListPages(ctx context.Context, opts ListOptions) ([]PageRef, er
 		list, prefix = "backlinks", "bl"
 	case EmbeddedIn:
 		list, prefix = "embeddedin", "ei"
+	case ExternalLink:
+		list, prefix = "exturlusage", "eu"
 	default:
 		return nil, fmt.Errorf("unknown list source %d", opts.Source)
 	}
@@ -1000,6 +1007,17 @@ func (c *Client) ListPages(ctx context.Context, opts ListOptions) ([]PageRef, er
 		}
 	case EmbeddedIn:
 		base.Set("eititle", opts.Value)
+	case ExternalLink:
+		query := strings.TrimSpace(opts.Value)
+		if scheme, rest, ok := strings.Cut(query, "://"); ok && validScheme(scheme) {
+			base.Set("euprotocol", strings.ToLower(scheme))
+			query = rest
+		}
+		if query == "" {
+			return nil, fmt.Errorf("empty external link query %q", opts.Value)
+		}
+		base.Set("euquery", query)
+		base.Set("euprop", "ids|title")
 	}
 	if opts.Namespace != nil {
 		base.Set(prefix+"namespace", fmt.Sprint(*opts.Namespace))
@@ -1074,7 +1092,14 @@ func (c *Client) ListPages(ctx context.Context, opts ListOptions) ([]PageRef, er
 				if err := json.Unmarshal(raw, &batch); err != nil {
 					return nil, fmt.Errorf("decode API response: %w", err)
 				}
-				pages = append(pages, batch...)
+				if opts.Source == ExternalLink {
+					// A page is listed once for each matching link it has.
+					for _, p := range batch {
+						addPage(p)
+					}
+				} else {
+					pages = append(pages, batch...)
+				}
 			}
 		}
 		if len(pages) >= opts.Limit {
@@ -1087,6 +1112,21 @@ func (c *Client) ListPages(ctx context.Context, opts ListOptions) ([]PageRef, er
 	}
 	return pages, nil
 }
+
+// validScheme reports whether s can be a URL scheme, such as https.
+func validScheme(s string) bool {
+	if s == "" || !isASCIILetter(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if b := s[i]; !isASCIILetter(b) && !('0' <= b && b <= '9') && b != '+' && b != '-' && b != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIILetter(b byte) bool { return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' }
 
 func (c *Client) listRedirectsTo(ctx context.Context, opts ListOptions) ([]PageRef, error) {
 	if strings.Contains(opts.Value, "|") {
