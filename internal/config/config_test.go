@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -538,4 +539,45 @@ func TestSaveRefusesConfigChangedByAnotherCommand(t *testing.T) {
 	_, account, ok := reloaded.ActiveAccount("wiki")
 	require.True(t, ok)
 	assert.Equal(t, "k2", account.OAuthToken, "the other command's credentials stay")
+}
+
+func TestUpdateHoldsTheLockFromReadToSave(t *testing.T) {
+	dir := t.TempDir()
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	c.Login("wiki", "Alice", &Account{Auth: AuthOAuth2, OAuthToken: "old", InsecureStorage: true})
+	require.NoError(t, c.Save())
+	other, err := LoadDir(dir)
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	require.NoError(t, Update(dir, func(c *Config) error {
+		go func() {
+			other.Context = "elsewhere"
+			done <- other.Save()
+		}()
+		select {
+		case err := <-done:
+			t.Errorf("another save finished inside Update: %v", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+		_, a, _ := c.ActiveAccount("wiki")
+		a.OAuthToken = "new"
+		return nil
+	}))
+	assert.ErrorIs(t, <-done, ErrChanged, "the waiting save sees the updated config")
+
+	reloaded, err := LoadDir(dir)
+	require.NoError(t, err)
+	_, a, _ := reloaded.ActiveAccount("wiki")
+	assert.Equal(t, "new", a.OAuthToken)
+	assert.Equal(t, "wiki", reloaded.Context)
+
+	assert.ErrorIs(t, Update(dir, func(c *Config) error {
+		c.Context = "ignored"
+		return ErrChanged
+	}), ErrChanged)
+	reloaded, err = LoadDir(dir)
+	require.NoError(t, err)
+	assert.Equal(t, "wiki", reloaded.Context, "a failed change saves nothing")
 }

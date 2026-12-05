@@ -379,14 +379,35 @@ func (f *Farm) mergeDuplicateUsers() {
 // Save writes config.yml with owner-only permissions. Credentials go in the
 // system keyring unless an account explicitly requests insecure storage.
 func (c *Config) Save() error {
-	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
-		return err
-	}
-	unlock, err := c.lock()
+	unlock, err := lockDir(c.Dir)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	return c.save()
+}
+
+// Update reads config.yml, applies change and saves the result while holding
+// the lock, so no other mw command saves in between. A change that returns an
+// error saves nothing.
+func Update(dir string, change func(*Config) error) error {
+	unlock, err := lockDir(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	c, err := LoadDir(dir)
+	if err != nil {
+		return err
+	}
+	if err := change(c); err != nil {
+		return err
+	}
+	return c.save()
+}
+
+// save writes config.yml; the caller holds the lock.
+func (c *Config) save() error {
 	current, err := os.ReadFile(c.Path())
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -526,10 +547,13 @@ func parseConfig(b []byte) *Config {
 	return &c
 }
 
-// lock holds config.yml.lock so that saves from several mw commands do not
+// lockDir holds config.yml.lock so that saves from several mw commands do not
 // interleave between checking config.yml and removing unused keyring entries.
-func (c *Config) lock() (func(), error) {
-	f, err := os.OpenFile(filepath.Join(c.Dir, configFile+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+func lockDir(dir string) (func(), error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, configFile+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}

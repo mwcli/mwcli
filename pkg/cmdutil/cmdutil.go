@@ -258,16 +258,14 @@ func RefreshOAuth2IfNeeded(ctx context.Context, cfg *config.Config, t Target, ac
 // one must not be dropped, but only while the stored account is still the one
 // that was refreshed: a new login by another command wins.
 func saveRefreshedToken(dir, key string, before, account *config.Account) error {
-	cfg, err := config.LoadDir(dir)
-	if err != nil {
-		return err
-	}
-	stored := cfg.Farm(key).Account(account.Username)
-	if stored == nil || stored.Auth != before.Auth || stored.OAuthClientID != before.OAuthClientID || stored.OAuthRefreshToken != before.OAuthRefreshToken {
-		return config.ErrChanged
-	}
-	stored.OAuthToken, stored.OAuthRefreshToken, stored.OAuthExpiry = account.OAuthToken, account.OAuthRefreshToken, account.OAuthExpiry
-	return cfg.Save()
+	return config.Update(dir, func(cfg *config.Config) error {
+		stored := cfg.Farm(key).Account(account.Username)
+		if stored == nil || stored.Auth != before.Auth || stored.OAuthClientID != before.OAuthClientID || stored.OAuthRefreshToken != before.OAuthRefreshToken {
+			return config.ErrChanged
+		}
+		stored.OAuthToken, stored.OAuthRefreshToken, stored.OAuthExpiry = account.OAuthToken, account.OAuthRefreshToken, account.OAuthExpiry
+		return nil
+	})
 }
 
 // OAuth2Endpoint derives MediaWiki's OAuth 2 REST endpoints from api.php.
