@@ -28,7 +28,7 @@ scoop install mwcli/mw
 or with winget:
 
 ```sh
-winget install mwcli.mwcli
+winget install mw
 ```
 
 Check that it runs:
