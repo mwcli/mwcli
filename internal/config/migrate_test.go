@@ -206,3 +206,25 @@ logins:
 	assert.Equal(t, "abc", a.Cookies["session"])
 	assert.Nil(t, f.Account("<<"))
 }
+
+func TestFarmsThroughAliasAreDetected(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte("base: &farms {docs: [{host: wiki.example.org}]}\nfarms: *farms\n"), 0o600))
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	require.NotNil(t, c.Farm("docs"))
+	assert.Equal(t, []FarmSite{{Host: "wiki.example.org"}}, c.Farm("docs").Sites)
+	assert.FileExists(t, path+".v1.bak", "a map of farms through an alias is version 1")
+
+	require.NoError(t, os.Remove(path+".v1.bak"))
+	require.NoError(t, os.WriteFile(path, []byte("base: &farms [{name: docs, sites: [{host: wiki.example.org}]}]\nfarms: *farms\n"), 0o600))
+	c, err = LoadDir(dir)
+	require.NoError(t, err)
+	require.NotNil(t, c.Farm("docs"))
+	assert.NoFileExists(t, path+".v1.bak", "a list of farms through an alias is version 2")
+
+	require.NoError(t, os.WriteFile(path, []byte("v: &v 3\nversion: *v\n"), 0o600))
+	_, err = LoadDir(dir)
+	assert.ErrorContains(t, err, "newer than this mw supports", "a version through an alias counts")
+}

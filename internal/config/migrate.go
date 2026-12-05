@@ -30,7 +30,8 @@ func fileVersion(b []byte) (int, error) {
 	if err := doc.Content[0].Decode(&root); err != nil {
 		return 0, err
 	}
-	if value, ok := root["version"]; ok {
+	if node, ok := root["version"]; ok {
+		value := resolveAlias(&node)
 		var v int
 		if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&v) != nil || v < 1 {
 			return 0, fmt.Errorf("invalid version %q", value.Value)
@@ -40,10 +41,20 @@ func fileVersion(b []byte) (int, error) {
 	if _, ok := root["logins"]; ok {
 		return 1, nil
 	}
-	if farms, ok := root["farms"]; ok && farms.Kind == yaml.MappingNode {
-		return 1, nil
+	if farms, ok := root["farms"]; ok {
+		if resolveAlias(&farms).Kind == yaml.MappingNode {
+			return 1, nil
+		}
 	}
 	return Version, nil
+}
+
+// resolveAlias returns the node an alias such as *farms points at.
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	for n.Kind == yaml.AliasNode && n.Alias != nil {
+		n = n.Alias
+	}
+	return n
 }
 
 // migrate returns config.yml contents b in the current format. Older contents
