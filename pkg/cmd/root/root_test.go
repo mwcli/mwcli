@@ -2844,3 +2844,31 @@ func TestPageRedirects(t *testing.T) {
 	assert.Contains(t, stderr, `"wikipedia:Foo" is an interwiki title (wikipedia:Foo)`)
 	assert.NotContains(t, stderr, "redirect")
 }
+
+// A cached API that is now an added site is not reported as a wiki not
+// added, and stays in the cache for page URLs.
+func TestCachedAPIOfAddedSiteIsNotListed(t *testing.T) {
+	e := newEnv(t)
+	e.stdoutTTY = true
+	page := e.base + "/wiki/Sandbox"
+	_, stderr, code := e.run("", "page", "view", "Sandbox", "--wiki", page)
+	require.Equal(t, 0, code, stderr)
+	_, stderr, code = e.run("", "site", "list")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "mw also keeps the API of 1 wiki(s) not added")
+
+	_, stderr, code = e.run("", "site", "add", "fake", e.api)
+	require.Equal(t, 0, code, stderr)
+	_, stderr, code = e.run("", "site", "list")
+	require.Equal(t, 0, code, stderr)
+	assert.NotContains(t, stderr, "not added")
+	out, stderr, code := e.run("", "site", "list", "--cached")
+	require.Equal(t, 0, code, stderr)
+	assert.Empty(t, out)
+	assert.Contains(t, stderr, "No APIs cached")
+
+	found := e.wiki.siteinfos
+	_, stderr, code = e.run("", "page", "view", "Sandbox", "--wiki", page)
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, found, e.wiki.siteinfos, "the page URL still uses the cache")
+}
