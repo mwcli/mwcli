@@ -160,9 +160,9 @@ func TestLoadDirHandlesNilLoginsAndAccounts(t *testing.T) {
 	assert.NotContains(t, c.Logins["partial.example.org"].Users, "Alice")
 	require.Contains(t, c.Logins["partial.example.org"].Users, "Bob")
 	user, account, ok = c.ActiveAccount("partial.example.org")
-	assert.False(t, ok)
-	assert.Equal(t, "Alice", user)
-	assert.Nil(t, account)
+	require.True(t, ok)
+	assert.Equal(t, "Bob", user)
+	assert.NotNil(t, account)
 
 	require.NoError(t, c.Save())
 
@@ -172,9 +172,30 @@ func TestLoadDirHandlesNilLoginsAndAccounts(t *testing.T) {
 	assert.NotContains(t, reloaded.Logins, "wiki.example.org")
 	require.Contains(t, reloaded.Logins, "partial.example.org")
 	assert.NotContains(t, reloaded.Logins["partial.example.org"].Users, "Alice")
-	require.NoError(t, reloaded.Switch("partial.example.org", "Bob"))
 	user, account, ok = reloaded.ActiveAccount("partial.example.org")
 	require.True(t, ok)
 	assert.Equal(t, "Bob", user)
 	assert.NotNil(t, account)
+}
+
+func TestActiveAccountPreservesMissingUserName(t *testing.T) {
+	c := &Config{
+		Logins: map[string]*Login{
+			"missing.example.org": {
+				User:  "Alice",
+				Users: map[string]*Account{},
+			},
+			"nil.example.org": {
+				User:  "Alice",
+				Users: map[string]*Account{"Alice": nil},
+			},
+		},
+	}
+
+	for _, site := range []string{"missing.example.org", "nil.example.org"} {
+		user, account, ok := c.ActiveAccount(site)
+		assert.False(t, ok)
+		assert.Equal(t, "Alice", user)
+		assert.Nil(t, account)
+	}
 }

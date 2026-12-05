@@ -220,6 +220,10 @@ func LoadDir(dir string) (*Config, error) {
 		}
 		if len(login.Users) == 0 {
 			delete(c.Logins, site)
+			continue
+		}
+		if _, ok := login.Users[login.User]; !ok {
+			login.User = login.UserNames()[0]
 		}
 	}
 	if err := c.loadCredentials(); err != nil {
