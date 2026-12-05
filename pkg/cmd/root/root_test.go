@@ -611,6 +611,14 @@ func (w *fakeWiki) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			resp["continue"] = map[string]any{"rvcontinue": "1|2", "continue": "||"}
 		}
 		send(resp)
+	case p("action") == "query" && p("revids") != "" && p("prop") == "":
+		// The page of a revision, read without its text.
+		titles := map[string]string{"201": "Sandbox", "202": "Sandbox", "203": "Hidden", "205": "Newline"}
+		if titles[p("revids")] == "" {
+			send(map[string]any{"query": map[string]any{"badrevids": map[string]any{p("revids"): map[string]any{"missing": true}}}})
+			return
+		}
+		send(map[string]any{"query": map[string]any{"pages": []any{map[string]any{"title": titles[p("revids")]}}}})
 	case p("prop") == "revisions" && p("rvprop") == "ids|timestamp|user|content|contentmodel":
 		// Diff: Sandbox has revisions 201 and 202; 203 of Hidden has its text hidden.
 		revs := map[int]map[string]any{
@@ -796,9 +804,39 @@ func (w *fakeWiki) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			}
 			send(map[string]any{"move": m})
 		}
+	case p("action") == "rollback":
+		w.writes = append(w.writes, r.Form)
+		if p("assert") != "user" || !authed {
+			send(map[string]any{"error": map[string]string{"code": "assertuserfailed", "info": "not logged in"}})
+			return
+		}
+		switch p("title") {
+		case "Missing":
+			send(map[string]any{"error": map[string]string{"code": "missingtitle", "info": "The page you specified doesn't exist."}})
+		case "Other":
+			send(map[string]any{"error": map[string]string{"code": "alreadyrolled", "info": "The latest edit is by someone else."}})
+		case "Solo":
+			send(map[string]any{"error": map[string]string{"code": "onlyauthor", "info": "The page has only one author."}})
+		default:
+			send(map[string]any{"rollback": map[string]any{"title": p("title"), "pageid": 7, "summary": "Reverted", "revid": 301, "old_revid": 300, "last_revid": 299}})
+		}
 	case p("action") == "edit":
 		if p("assert") != "user" || !authed {
 			send(map[string]any{"error": map[string]string{"code": "assertuserfailed", "info": "not logged in"}})
+			return
+		}
+		if p("undo") != "" {
+			// Undo: 202 is the latest revision of Sandbox, 201 conflicts with
+			// it and the changes of 205 are gone already.
+			w.writes = append(w.writes, r.Form)
+			switch p("undo") {
+			case "201":
+				send(map[string]any{"error": map[string]string{"code": "undofailure", "info": "The edit could not be undone due to conflicting intermediate edits."}})
+			case "205":
+				send(map[string]any{"edit": map[string]any{"result": "Success", "title": p("title"), "nochange": true}})
+			default:
+				send(map[string]any{"edit": map[string]any{"result": "Success", "title": p("title"), "newrevid": 300}})
+			}
 			return
 		}
 		var flags []string
@@ -2358,6 +2396,104 @@ func TestPageDelete(t *testing.T) {
 	_, stderr, code = e.run("", "page", "delete", "--wiki", e.api, "Missing", "--yes")
 	assert.Equal(t, 1, code)
 	assert.Contains(t, stderr, "page does not exist: Missing on "+e.host)
+}
+
+func TestPageUndo(t *testing.T) {
+	e := newEnv(t)
+	_, stderr, code := e.run("", "page", "undo", "--wiki", e.api, "202")
+	assert.Equal(t, 4, code)
+	assert.Contains(t, stderr, "not logged in")
+	assert.Empty(t, e.wiki.writes)
+
+	// --dry-run needs no login and saves nothing.
+	out, stderr, code := e.run("", "page", "undo", "--wiki", e.api, "202", "--dry-run")
+	require.Equal(t, 0, code, stderr)
+	assert.Empty(t, stderr)
+	assert.Contains(t, out, "--- Sandbox\trevision 202")
+	assert.Contains(t, out, "+++ Sandbox\trevision 201")
+	assert.Contains(t, out, "-B\n+b\n")
+	out, stderr, code = e.run("", "page", "undo", "--wiki", e.api, "201", "--dry-run")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "Sandbox has later revisions (latest 202)")
+	assert.Contains(t, out, "+++ /dev/null")
+	assert.Empty(t, e.wiki.writes)
+
+	e.login()
+	_, stderr, code = e.run("", "page", "undo", "--wiki", e.api, "202", "-s", "Revert test", "--minor")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "✓ Undid revision 202 of Sandbox on "+e.host+"\n", stderr)
+	w := e.wiki.writes[len(e.wiki.writes)-1]
+	assert.Equal(t, "Sandbox", w.Get("title"))
+	assert.Equal(t, "202", w.Get("undo"))
+	assert.Equal(t, "Revert test", w.Get("summary"))
+	assert.Equal(t, "1", w.Get("minor"))
+	assert.Equal(t, "1", w.Get("nocreate"))
+	assert.False(t, w.Has("text"))
+	assert.Equal(t, "tok+\\", w.Get("token"))
+
+	// A revision whose text is hidden can be undone; only its title is read.
+	_, stderr, code = e.run("", "page", "undo", "--wiki", e.api, "203")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "✓ Undid revision 203 of Hidden")
+
+	_, stderr, code = e.run("", "page", "undo", "--wiki", e.api, "205")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "Nothing to undo: the changes of revision 205 are no longer in Newline")
+
+	_, stderr, code = e.run("", "page", "undo", "--wiki", e.api, "201")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "the revision cannot be undone because later edits conflict with it: revision 201 of Sandbox on "+e.host)
+
+	_, stderr, code = e.run("", "page", "undo", "--wiki", e.api, "999")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "revision does not exist")
+
+	for _, arg := range []string{"0", "x", "-3"} {
+		_, _, code = e.run("", "page", "undo", "--wiki", e.api, "--", arg)
+		assert.Equal(t, 2, code, arg)
+	}
+}
+
+func TestPageRollback(t *testing.T) {
+	e := newEnv(t)
+	_, stderr, code := e.run("", "page", "rollback", "--wiki", e.api, "Sandbox", "Spammer")
+	assert.Equal(t, 4, code)
+	assert.Contains(t, stderr, "not logged in")
+
+	e.login()
+	_, stderr, code = e.run("", "page", "rollback", "--wiki", e.api, "Sandbox", "Spammer")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "✓ Rolled back edits by Spammer on Sandbox to revision 299 on "+e.host+"\n", stderr)
+	w := e.wiki.writes[len(e.wiki.writes)-1]
+	assert.Equal(t, "Spammer", w.Get("user"))
+	assert.Equal(t, "tok+\\", w.Get("token"))
+	assert.False(t, w.Has("summary"), "without --summary the wiki writes its own")
+	assert.False(t, w.Has("markbot"))
+
+	_, stderr, code = e.run("", "page", "rollback", "--wiki", e.api, "Sandbox", "Spam_bot")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "edits by Spam bot on Sandbox")
+	assert.Equal(t, "Spam bot", e.wiki.writes[len(e.wiki.writes)-1].Get("user"))
+
+	_, stderr, code = e.run("", "page", "rollback", "--wiki", e.api, "Sandbox", "Spammer", "-s", "Revert spam", "--bot")
+	require.Equal(t, 0, code, stderr)
+	w = e.wiki.writes[len(e.wiki.writes)-1]
+	assert.Equal(t, "Revert spam", w.Get("summary"))
+	assert.Equal(t, "1", w.Get("markbot"))
+
+	for _, c := range []struct{ title, want string }{
+		{"Missing", "page does not exist: Missing on " + e.host},
+		{"Other", "the latest revision is not by that user: Other on " + e.host},
+		{"Solo", "every revision of the page is by that user: Solo on " + e.host + "; to remove the page, use mw page delete"},
+	} {
+		_, stderr, code = e.run("", "page", "rollback", "--wiki", e.api, c.title, "Spammer")
+		assert.Equal(t, 1, code, c.title)
+		assert.Contains(t, stderr, c.want)
+	}
+	for _, args := range [][]string{{"Sandbox"}, {" ", "Spammer"}, {"Sandbox", " "}, {"Sandbox", "A|B"}} {
+		_, _, code = e.run("", append([]string{"page", "rollback", "--wiki", e.api}, args...)...)
+		assert.Equal(t, 2, code, args)
+	}
 }
 
 func TestAPIREST(t *testing.T) {

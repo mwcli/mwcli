@@ -23,7 +23,9 @@ mw
 │   ├── create  [--wiki WIKI] [-s SUMMARY] [--minor] [--bot] [--dry-run] (--text WIKITEXT | -F FILE) TITLE
 │   ├── edit    [--wiki WIKI] [-s SUMMARY] [--minor] [--bot] [--baserevid ID] [--dry-run] (--text WIKITEXT | -F FILE) TITLE
 │   ├── move    [--wiki WIKI] [--reason TEXT] [--move-talk] [--move-subpages] [--no-redirect] TITLE NEW-TITLE
-│   └── delete  [--wiki WIKI] [--reason TEXT] [--yes] TITLE
+│   ├── delete  [--wiki WIKI] [--reason TEXT] [--yes] TITLE
+│   ├── undo    [--wiki WIKI] [-s SUMMARY] [--minor] [--bot] [--dry-run] REV
+│   └── rollback [--wiki WIKI] [-s SUMMARY] [--bot] TITLE USER
 ├── file
 │   ├── view     [--wiki WIKI] [-w] [--json FIELDS [-q EXPR]] FILE
 │   ├── download [--wiki WIKI] [-D DIR] [--clobber | --skip-existing] (FILE... | - | --category NAME [-L N])
