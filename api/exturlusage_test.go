@@ -74,6 +74,9 @@ func TestListPagesExternalLink(t *testing.T) {
 		{"Tel:+1-555-0100", "tel", "+1-555-0100"},
 		{"example.org:8080/wiki", "", "example.org:8080/wiki"},
 		{"*.example.org:8080", "", "*.example.org:8080"},
+		{"localhost:8080?a=b", "", "localhost:8080?a=b"},
+		{"example.org/wiki/Help:Edit", "", "example.org/wiki/Help:Edit"},
+		{"[2001:db8::1]:8080/a", "", "[2001:db8::1]:8080/a"},
 	} {
 		seen = nil
 		_, err = c.ListPages(ctx, ListOptions{Source: ExternalLink, Value: c2.value, Namespace: &ns, Limit: 1})
@@ -83,10 +86,12 @@ func TestListPagesExternalLink(t *testing.T) {
 		assert.Equal(t, "4", seen[0].Get("eunamespace"))
 	}
 
-	seen = nil
-	_, err = c.ListPages(ctx, ListOptions{Source: ExternalLink, Value: "foo://example.org", Limit: 1})
-	assert.ErrorContains(t, err, `the wiki has no external links with protocol "foo"; it has http, https, mailto, tel`)
-	assert.Empty(t, seen, "an unknown protocol is not searched as http and https")
+	for _, v := range []string{"foo://example.org", "foo:example@example.org", "foo:8080x", "foo:"} {
+		seen = nil
+		_, err = c.ListPages(ctx, ListOptions{Source: ExternalLink, Value: v, Limit: 1})
+		assert.ErrorContains(t, err, `the wiki has no external links with protocol "foo"; it has http, https, mailto, tel`, v)
+		assert.Empty(t, seen, "an unknown protocol is not searched as http and https: %s", v)
+	}
 	for _, v := range []string{"", " ", "https://", "mailto:"} {
 		_, err = c.ListPages(ctx, ListOptions{Source: ExternalLink, Value: v, Limit: 1})
 		assert.Error(t, err, v)

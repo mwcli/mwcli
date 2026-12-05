@@ -3172,6 +3172,7 @@ func TestPageListExternalLink(t *testing.T) {
 	for _, c := range []struct{ value, want string }{
 		{"mailto:", "empty external link query"},
 		{"foo://example.org", `no external links with protocol "foo"`},
+		{"foo:example@example.org", `no external links with protocol "foo"`},
 	} {
 		_, stderr, code := e.run("", "page", "list", "--wiki", e.api, "--external-link", c.value)
 		assert.Equal(t, 1, code, c.value)

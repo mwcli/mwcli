@@ -1119,12 +1119,13 @@ func (c *Client) ListPages(ctx context.Context, opts ListOptions) ([]PageRef, er
 // splitProtocol splits an external link query into a protocol of the wiki
 // and the rest, as list=exturlusage takes them: https://example.org gives
 // https and example.org, mailto:a@example.org gives mailto and a@example.org.
-// A query with no protocol, such as example.org or example.org:8080/a, is
-// returned as it is. A scheme:// that is not a protocol of the wiki is an
+// A query with no protocol, such as example.org, example.org:8080/a or
+// example.org/wiki/Help:Edit, is returned as it is. Any other scheme: is an
 // error, as the wiki would search http and https for the whole text.
 func (c *Client) splitProtocol(ctx context.Context, query string) (string, string, error) {
 	scheme, rest, ok := strings.Cut(query, ":")
-	if !ok {
+	if !ok || strings.ContainsAny(scheme, "/?#[") {
+		// No colon, or the first one is in a path or an IPv6 host.
 		return "", query, nil
 	}
 	protocols, err := c.linkProtocols(ctx)
@@ -1137,10 +1138,20 @@ func (c *Client) splitProtocol(ctx context.Context, query string) (string, strin
 			return scheme, strings.TrimPrefix(rest, "//"), nil
 		}
 	}
-	if strings.HasPrefix(rest, "//") {
-		return "", "", fmt.Errorf("the wiki has no external links with protocol %q; it has %s", scheme, strings.Join(nonEmpty(protocols), ", "))
+	if isPort(rest) {
+		return "", query, nil
 	}
-	return "", query, nil
+	return "", "", fmt.Errorf("the wiki has no external links with protocol %q; it has %s", scheme, strings.Join(nonEmpty(protocols), ", "))
+}
+
+// isPort reports whether s, the text after the colon of host:port, starts
+// with a port number that ends the host, as in 8080 or 8080/wiki.
+func isPort(s string) bool {
+	n := 0
+	for n < len(s) && '0' <= s[n] && s[n] <= '9' {
+		n++
+	}
+	return n > 0 && (n == len(s) || strings.ContainsRune("/?#", rune(s[n])))
 }
 
 // linkProtocols returns the protocols list=exturlusage takes on the wiki.
