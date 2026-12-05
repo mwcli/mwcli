@@ -161,3 +161,19 @@ Both take `--reason`, shown in the log, and need a login with the right: move (s
 mw page move 'Sandbox/Old' 'Sandbox/New' --reason 'Better name' --move-talk
 mw page delete 'Sandbox/New' --reason 'Test done' --yes
 ```
+
+## Undoing edits
+
+`mw page undo REV` saves a new revision that takes out the changes of one revision and keeps the edits made after it. When a later edit changed the same lines, the wiki refuses and nothing is saved. It reads only the page of the revision, so a revision whose text is hidden can be undone too. `--dry-run` prints the changes the undo takes out as a diff, in the format of `mw page diff`; when the revision is the latest of its page, that is exactly what saving would change, and otherwise mw warns that there are later revisions.
+
+`mw page rollback TITLE USER` reverts every edit the user made to the page since the last revision by someone else, in one revision. The latest revision must be by that user, and a page whose every revision is by them is refused; delete it instead. `--bot` marks the rollback and the reverted edits as bot edits, which needs the right to mark bot edits.
+
+Both take `-s`/`--summary`; without it the wiki writes its own summary. Undoing needs the edit right (the `editpage` grant of a token), rolling back the rollback right, which administrators and rollbackers have.
+
+```sh
+mw page undo 1042 --dry-run
+mw page undo 1042 -s 'Revert test edit'
+mw page rollback 'Sandbox' 'Example'
+mw user contribs 'Example' --json title,top --jq '.[] | select(.top) | .title' |
+  while read -r t; do mw page rollback "$t" 'Example' -s 'Revert spam'; done
+```
