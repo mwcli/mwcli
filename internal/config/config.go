@@ -212,7 +212,12 @@ type Config struct {
 	// keyring maps the keyring entries config.yml pointed at when it was read
 	// or last saved to the secrets they held, "" when unknown.
 	keyring map[string]string
+	// read is config.yml as it was read or last saved, to notice changes.
+	read []byte
 }
+
+// ErrChanged reports that config.yml changed after it was read.
+var ErrChanged = errors.New("config.yml was changed by another mw command; run the command again")
 
 func (c *Config) farmIndex(name string) int {
 	if c == nil || name == "" {
@@ -282,6 +287,7 @@ func Load() (*Config, error) {
 func LoadDir(dir string) (*Config, error) {
 	c := &Config{Dir: dir}
 	b, err := os.ReadFile(c.Path())
+	c.read = b
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -376,27 +382,38 @@ func (c *Config) Save() error {
 	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
 		return err
 	}
-	inUse := readCredentialRefs(c.Path())
+	unlock, err := c.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	current, err := os.ReadFile(c.Path())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if !bytes.Equal(current, c.read) {
+		return ErrChanged
+	}
+	inUse := credentialRefs(parseConfig(current))
 	for ref := range c.keyring {
 		inUse[ref] = true
 	}
 	persisted, saved := c.withStoredCredentials(inUse)
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(persisted); err != nil {
+	b, err := encodeConfig(persisted)
+	if err == nil {
+		err = writeConfigFile(c.Path(), b)
+	}
+	if err != nil {
+		// The new entries are not in any config.yml; the old file still
+		// points at the entries it had, which were left alone.
+		for _, s := range saved {
+			if s.written {
+				_ = keyringDelete(keyringService, s.ref)
+			}
+		}
 		return err
 	}
-	if err := enc.Close(); err != nil {
-		return err
-	}
-	b := buf.Bytes()
-	if strings.TrimSpace(string(b)) == "{}" {
-		b = nil
-	}
-	if err := writeFile(c.Path(), b); err != nil {
-		return err
-	}
+	c.read = b
 	newRefs := credentialRefs(persisted)
 	c.keyring = map[string]string{}
 	for ref := range newRefs {
@@ -479,7 +496,49 @@ func unusedCredentialRef(site, user string) string {
 	return hex.EncodeToString(h[:])
 }
 
-type savedSecrets struct{ ref, data string }
+type savedSecrets struct {
+	ref, data string
+	written   bool
+}
+
+func encodeConfig(c *Config) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(c); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	b := buf.Bytes()
+	if strings.TrimSpace(string(b)) == "{}" {
+		b = nil
+	}
+	return b, nil
+}
+
+func parseConfig(b []byte) *Config {
+	var c Config
+	if yaml.Unmarshal(b, &c) != nil {
+		return &Config{}
+	}
+	return &c
+}
+
+// lock holds config.yml.lock so that saves from several mw commands do not
+// interleave between checking config.yml and removing unused keyring entries.
+func (c *Config) lock() (func(), error) {
+	f, err := os.OpenFile(filepath.Join(c.Dir, configFile+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
 
 // withStoredCredentials moves secrets to the keyring. Until config.yml is
 // replaced, the old file still points at inUse, so a changed secret goes to a
@@ -511,16 +570,18 @@ func (c *Config) withStoredCredentials(inUse map[string]bool) (*Config, map[*Acc
 						ref = credentialRef(farm.Name, a.Username)
 					}
 					data, err := json.Marshal(secrets)
+					written := false
 					if err == nil && (ref != a.CredentialRef || string(data) != c.keyring[ref]) {
 						if inUse[ref] {
 							ref = unusedCredentialRef(farm.Name, a.Username)
 						}
 						err = keyringSet(keyringService, ref, string(data))
+						written = err == nil
 					}
 					if err == nil {
 						a.clearSecrets()
 						a.CredentialRef = ref
-						saved[account] = savedSecrets{ref: ref, data: string(data)}
+						saved[account] = savedSecrets{ref: ref, data: string(data), written: written}
 					} else {
 						a.CredentialRef = ""
 						keyringFallbackWarning.Do(func() {
@@ -544,19 +605,6 @@ func (c *Config) withStoredCredentials(inUse map[string]bool) (*Config, map[*Acc
 	return &stored, saved
 }
 
-func readCredentialRefs(path string) map[string]bool {
-	refs := map[string]bool{}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return refs
-	}
-	var c Config
-	if yaml.Unmarshal(b, &c) != nil {
-		return refs
-	}
-	return credentialRefs(&c)
-}
-
 func credentialRefs(c *Config) map[string]bool {
 	refs := map[string]bool{}
 	for _, farm := range c.Farms {
@@ -571,6 +619,8 @@ func credentialRefs(c *Config) map[string]bool {
 	}
 	return refs
 }
+
+var writeConfigFile = writeFile
 
 func writeFile(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")

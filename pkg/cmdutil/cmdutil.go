@@ -242,10 +242,30 @@ func RefreshOAuth2IfNeeded(ctx context.Context, cfg *config.Config, t Target, ac
 	account.OAuthToken = refreshed.AccessToken
 	account.OAuthRefreshToken = refreshed.RefreshToken
 	account.OAuthExpiry = refreshed.Expiry
-	if err := cfg.Save(); err != nil {
+	err = cfg.Save()
+	if errors.Is(err, config.ErrChanged) {
+		err = saveRefreshedToken(cfg.Dir, loginKey(t), account)
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: could not save refreshed OAuth credentials for %s: %v; this command can continue, but run `mw auth login --web --wiki %s` if the refreshed token is lost\n", t.Name, err, t.Name)
 	}
 	return nil
+}
+
+// saveRefreshedToken stores a refreshed token in config.yml as another mw
+// command left it. The wiki may have replaced the refresh token, so the new
+// one must not be dropped.
+func saveRefreshedToken(dir, key string, account *config.Account) error {
+	cfg, err := config.LoadDir(dir)
+	if err != nil {
+		return err
+	}
+	stored := cfg.Farm(key).Account(account.Username)
+	if stored == nil {
+		return config.ErrChanged
+	}
+	stored.OAuthToken, stored.OAuthRefreshToken, stored.OAuthExpiry = account.OAuthToken, account.OAuthRefreshToken, account.OAuthExpiry
+	return cfg.Save()
 }
 
 // OAuth2Endpoint derives MediaWiki's OAuth 2 REST endpoints from api.php.

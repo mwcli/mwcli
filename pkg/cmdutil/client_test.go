@@ -102,3 +102,38 @@ func TestRefreshOAuth2PersistsRotatedTokens(t *testing.T) {
 	assert.Equal(t, "fresh-access", saved.OAuthToken)
 	assert.Equal(t, "fresh-refresh", saved.OAuthRefreshToken)
 }
+
+func TestRefreshOAuth2SavesOverConfigChangedByAnotherCommand(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "fresh-access",
+			"refresh_token": "fresh-refresh",
+			"token_type":    "Bearer",
+			"expires_in":    3600,
+		})
+	}))
+	defer srv.Close()
+
+	cfg, err := config.LoadDir(t.TempDir())
+	require.NoError(t, err)
+	account := &config.Account{Auth: config.AuthOAuth2, OAuthClientID: "client-id", OAuthToken: "expired-access", OAuthRefreshToken: "old-refresh", OAuthExpiry: time.Now().Add(-time.Minute), InsecureStorage: true}
+	cfg.Login("wiki", "Alice", account)
+	require.NoError(t, cfg.Save())
+
+	other, err := config.LoadDir(cfg.Dir)
+	require.NoError(t, err)
+	other.Context = "elsewhere"
+	require.NoError(t, other.Save())
+
+	target := Target{Name: "wiki", LoginKey: "wiki", API: srv.URL + "/w/api.php"}
+	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, srv.Client())
+	require.NoError(t, RefreshOAuth2IfNeeded(ctx, cfg, target, account))
+
+	loaded, err := config.LoadDir(cfg.Dir)
+	require.NoError(t, err)
+	assert.Equal(t, "elsewhere", loaded.Context, "the other command's change stays")
+	_, saved, ok := loaded.ActiveAccount("wiki")
+	require.True(t, ok)
+	assert.Equal(t, "fresh-refresh", saved.OAuthRefreshToken, "the rotated refresh token is kept")
+}
