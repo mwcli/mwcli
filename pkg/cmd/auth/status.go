@@ -84,7 +84,7 @@ func statusRun(ctx context.Context, f *cmdutil.Factory, opts *statusOptions) err
 			if envToken && byHost[site] != nil {
 				active = false
 			}
-			add(entry{host: site, api: siteAPI(cfg, site), user: user, account: l.Users[user], active: active, source: cfg.Path()})
+			add(entry{host: site, api: siteAPI(cfg, site), user: user, account: l.Account(user), active: active, source: cfg.Path()})
 		}
 	}
 	if opts.wiki != "" {

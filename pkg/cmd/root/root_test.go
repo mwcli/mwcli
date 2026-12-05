@@ -1237,7 +1237,7 @@ func TestBotPassword(t *testing.T) {
 	assert.Contains(t, stderr, "Logged in to "+e.host+" as Jmnote")
 	cfg, err := config.LoadDir(e.dir)
 	require.NoError(t, err)
-	a := cfg.Logins[e.host].Users["Jmnote"]
+	a := cfg.Logins[e.host].Account("Jmnote")
 	require.NotNil(t, a)
 	assert.Equal(t, config.AuthBotPassword, a.Auth)
 	assert.Equal(t, "Jmnote@mw", a.BotName)
@@ -1272,7 +1272,7 @@ func TestBotPassword(t *testing.T) {
 	assert.Equal(t, before, e.wiki.botLogins)
 	require.Len(t, e.wiki.edits, 1)
 
-	cfg.Logins[e.host].Users["Jmnote"].BotPassword = "deleted"
+	cfg.Logins[e.host].Account("Jmnote").BotPassword = "deleted"
 	require.NoError(t, cfg.Save())
 	out, _, code = e.run("", "auth", "status")
 	assert.Equal(t, 1, code)
@@ -1286,8 +1286,8 @@ func TestBotPasswordFlag(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	cfg, err := config.LoadDir(e.dir)
 	require.NoError(t, err)
-	assert.Equal(t, config.AuthBotPassword, cfg.Logins[e.host].Users["Jmnote"].Auth)
-	assert.Equal(t, "Jmnote#mw", cfg.Logins[e.host].Users["Jmnote"].BotName)
+	assert.Equal(t, config.AuthBotPassword, cfg.Logins[e.host].Account("Jmnote").Auth)
+	assert.Equal(t, "Jmnote#mw", cfg.Logins[e.host].Account("Jmnote").BotName)
 
 	_, stderr, code = e.run("", "auth", "login", "--wiki", e.api, "--bot-password")
 	assert.Equal(t, 2, code)
@@ -1481,11 +1481,11 @@ func TestOAuth1Login(t *testing.T) {
 	assert.Contains(t, stderr, "Logged in to "+e.host+" as Jmnote")
 	cfg, err := config.LoadDir(e.dir)
 	require.NoError(t, err)
-	a := cfg.Logins[e.host].Users["Jmnote"]
+	a := cfg.Logins[e.host].Account("Jmnote")
 	require.NotNil(t, a)
 	loaded := *a
 	loaded.CredentialRef = ""
-	assert.Equal(t, config.Account{Auth: config.AuthOAuth1, ConsumerKey: "ck", ConsumerSecret: "cs", AccessToken: "at", AccessSecret: "as"}, loaded)
+	assert.Equal(t, config.Account{Username: "Jmnote", Auth: config.AuthOAuth1, ConsumerKey: "ck", ConsumerSecret: "cs", AccessToken: "at", AccessSecret: "as"}, loaded)
 
 	out, stderr, code := e.run("", "auth", "status")
 	require.Equal(t, 0, code, stderr)
@@ -1505,7 +1505,7 @@ func TestOAuth1Login(t *testing.T) {
 	assert.Equal(t, 2, code)
 	assert.Contains(t, stderr, "only one of --oauth1 and --username")
 
-	cfg.Logins[e.host].Users["Jmnote"].ConsumerKey = "disabled"
+	cfg.Logins[e.host].Account("Jmnote").ConsumerKey = "disabled"
 	require.NoError(t, cfg.Save())
 	out, _, code = e.run("", "auth", "status")
 	assert.Equal(t, 1, code)
@@ -1887,7 +1887,7 @@ func TestPasswordLoginTwoFactor(t *testing.T) {
 	_, stderr, code := e.run("", "auth", "login", "--wiki", e.api, "--username", "Jmnote")
 	require.Equal(t, 0, code, stderr)
 	cfg, _ := config.LoadDir(e.dir)
-	assert.Equal(t, config.AuthSession, cfg.Logins[e.host].Users["Jmnote"].Auth)
+	assert.Equal(t, config.AuthSession, cfg.Logins[e.host].Account("Jmnote").Auth)
 
 	_, stderr, code = e.run("", "auth", "login", "--wiki", e.api, "--username", "TwoFA")
 	assert.Equal(t, 2, code)
@@ -1927,7 +1927,7 @@ func TestLoginDomain(t *testing.T) {
 	_, stderr, code = e.run("", "auth", "login", "--wiki", e.api, "--username", "Jmnote@mw", "--domain", "corp")
 	require.Equal(t, 0, code, stderr)
 	cfg, _ := config.LoadDir(e.dir)
-	assert.Equal(t, "corp", cfg.Logins[e.host].Users["Jmnote"].Domain)
+	assert.Equal(t, "corp", cfg.Logins[e.host].Account("Jmnote").Domain)
 	_, stderr, code = e.run("", "page", "view", "Sandbox", "--wiki", e.api)
 	require.Equal(t, 0, code, stderr)
 	assert.Equal(t, []string{"corp", "corp"}, e.wiki.domains)

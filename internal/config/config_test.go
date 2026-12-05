@@ -94,6 +94,7 @@ func TestSaveStoresCredentialsInKeyring(t *testing.T) {
 	require.NoError(t, err)
 	ref := credentialRef("wiki.example.org", "Alice")
 	assert.NotContains(t, string(data), "private-token")
+	assert.Contains(t, string(data), "username: Alice")
 	assert.Contains(t, string(data), ref)
 
 	loaded, err := LoadDir(dir)
@@ -126,7 +127,7 @@ func TestInsecureStorageKeepsCredentialsInConfig(t *testing.T) {
 func TestLegacyPlaintextCredentialsStayInConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, configFile)
-	require.NoError(t, os.WriteFile(path, []byte("logins:\n  wiki.example.org:\n    user: Alice\n    users:\n      Alice:\n        auth: oauth2\n        oauth_token: legacy-token\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("logins:\n  wiki.example.org:\n    user: Jane Doe\n    users:\n      - username: Jane Doe\n        auth: oauth2\n        oauth_token: legacy-token\n"), 0o600))
 
 	c, err := LoadDir(dir)
 	require.NoError(t, err)
@@ -137,6 +138,7 @@ func TestLegacyPlaintextCredentialsStayInConfig(t *testing.T) {
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
+	assert.Contains(t, string(data), "username: Jane Doe")
 	assert.Contains(t, string(data), "legacy-token")
 	assert.Contains(t, string(data), "insecure_storage: true")
 	assert.NotContains(t, string(data), "credential_ref")
@@ -145,7 +147,7 @@ func TestLegacyPlaintextCredentialsStayInConfig(t *testing.T) {
 func TestLoadDirHandlesNilLoginsAndAccounts(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, configFile)
-	require.NoError(t, os.WriteFile(path, []byte("logins:\n  empty.example.org:\n  wiki.example.org:\n    user: Alice\n    users:\n      Alice:\n  partial.example.org:\n    user: Alice\n    users:\n      Alice:\n      Bob:\n        auth: oauth2\n        oauth_token: tok\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("logins:\n  empty.example.org:\n  wiki.example.org:\n    user: Alice\n    users:\n      -\n      - auth: oauth2\n  partial.example.org:\n    user: Alice\n    users:\n      -\n      - auth: oauth2\n      - username: Jane Doe\n        auth: oauth2\n        oauth_token: old-tok\n      - username: Jane Doe\n        auth: oauth2\n        oauth_token: new-tok\n"), 0o600))
 
 	c, err := LoadDir(dir)
 	require.NoError(t, err)
@@ -157,25 +159,30 @@ func TestLoadDirHandlesNilLoginsAndAccounts(t *testing.T) {
 	assert.Nil(t, account)
 
 	require.Contains(t, c.Logins, "partial.example.org")
-	assert.NotContains(t, c.Logins["partial.example.org"].Users, "Alice")
-	require.Contains(t, c.Logins["partial.example.org"].Users, "Bob")
+	assert.Equal(t, []string{"Jane Doe"}, c.Logins["partial.example.org"].UserNames())
 	user, account, ok = c.ActiveAccount("partial.example.org")
 	require.True(t, ok)
-	assert.Equal(t, "Bob", user)
-	assert.NotNil(t, account)
+	assert.Equal(t, "Jane Doe", user)
+	require.NotNil(t, account)
+	assert.Equal(t, "new-tok", account.OAuthToken)
 
 	require.NoError(t, c.Save())
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "- username: Jane Doe")
 
 	reloaded, err := LoadDir(dir)
 	require.NoError(t, err)
 	assert.NotContains(t, reloaded.Logins, "empty.example.org")
 	assert.NotContains(t, reloaded.Logins, "wiki.example.org")
 	require.Contains(t, reloaded.Logins, "partial.example.org")
-	assert.NotContains(t, reloaded.Logins["partial.example.org"].Users, "Alice")
+	assert.Equal(t, []string{"Jane Doe"}, reloaded.Logins["partial.example.org"].UserNames())
 	user, account, ok = reloaded.ActiveAccount("partial.example.org")
 	require.True(t, ok)
-	assert.Equal(t, "Bob", user)
-	assert.NotNil(t, account)
+	assert.Equal(t, "Jane Doe", user)
+	require.NotNil(t, account)
+	assert.Equal(t, "new-tok", account.OAuthToken)
 }
 
 func TestActiveAccountPreservesMissingUserName(t *testing.T) {
@@ -183,11 +190,11 @@ func TestActiveAccountPreservesMissingUserName(t *testing.T) {
 		Logins: map[string]*Login{
 			"missing.example.org": {
 				User:  "Alice",
-				Users: map[string]*Account{},
+				Users: []*Account{},
 			},
 			"nil.example.org": {
 				User:  "Alice",
-				Users: map[string]*Account{"Alice": nil},
+				Users: []*Account{nil},
 			},
 		},
 	}

@@ -81,6 +81,7 @@ const (
 
 // Account is one logged-in user of a site.
 type Account struct {
+	Username          string    `yaml:"username"`
 	Auth              string    `yaml:"auth"`
 	OAuthToken        string    `yaml:"oauth_token,omitempty"`
 	OAuthRefreshToken string    `yaml:"oauth_refresh_token,omitempty"`
@@ -141,8 +142,28 @@ type FarmSite struct {
 
 // Login holds the accounts of one site and which one is active.
 type Login struct {
-	User  string              `yaml:"user,omitempty"`
-	Users map[string]*Account `yaml:"users,omitempty"`
+	User  string     `yaml:"user,omitempty"`
+	Users []*Account `yaml:"users,omitempty"`
+}
+
+func (l *Login) accountIndex(user string) int {
+	if l == nil || user == "" {
+		return -1
+	}
+	for i, a := range l.Users {
+		if a != nil && a.Username == user {
+			return i
+		}
+	}
+	return -1
+}
+
+// Account returns the stored account for user, or nil if absent.
+func (l *Login) Account(user string) *Account {
+	if i := l.accountIndex(user); i >= 0 {
+		return l.Users[i]
+	}
+	return nil
 }
 
 // Config is config.yml of the configuration directory.
@@ -204,12 +225,10 @@ func LoadDir(dir string) (*Config, error) {
 			delete(c.Logins, site)
 			continue
 		}
-		if login.Users == nil {
-			login.Users = map[string]*Account{}
-		}
-		for user, account := range login.Users {
-			if account == nil {
-				delete(login.Users, user)
+		cleaned := make([]*Account, 0, len(login.Users))
+		seen := make(map[string]int, len(login.Users))
+		for _, account := range login.Users {
+			if account == nil || account.Username == "" {
 				continue
 			}
 			// Preserve credentials from older plaintext config files. A later save
@@ -217,12 +236,19 @@ func LoadDir(dir string) (*Config, error) {
 			if account.CredentialRef == "" && hasSecrets(account.secrets()) {
 				account.InsecureStorage = true
 			}
+			if pos, ok := seen[account.Username]; ok {
+				cleaned[pos] = account
+				continue
+			}
+			seen[account.Username] = len(cleaned)
+			cleaned = append(cleaned, account)
 		}
-		if len(login.Users) == 0 {
+		if len(cleaned) == 0 {
 			delete(c.Logins, site)
 			continue
 		}
-		if _, ok := login.Users[login.User]; !ok {
+		login.Users = cleaned
+		if login.Account(login.User) == nil {
 			login.User = login.UserNames()[0]
 		}
 	}
@@ -293,18 +319,18 @@ func credentialRef(site, user string) string {
 
 func (c *Config) loadCredentials() error {
 	for site, login := range c.Logins {
-		for user, account := range login.Users {
+		for _, account := range login.Users {
 			if account.CredentialRef == "" {
 				continue
 			}
 			data, err := keyringGet(keyringService, account.CredentialRef)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "warning: credentials for %s account %s are unavailable in the system keyring; log in again: %v\n", site, user, err)
+				fmt.Fprintf(os.Stderr, "warning: credentials for %s account %s are unavailable in the system keyring; log in again: %v\n", site, account.Username, err)
 				continue
 			}
 			var secrets accountSecrets
 			if err := json.Unmarshal([]byte(data), &secrets); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: could not decode credentials for %s account %s from the system keyring; log in again: %v\n", site, user, err)
+				fmt.Fprintf(os.Stderr, "warning: could not decode credentials for %s account %s from the system keyring; log in again: %v\n", site, account.Username, err)
 				continue
 			}
 			account.setSecrets(secrets)
@@ -321,9 +347,9 @@ func (c *Config) withStoredCredentials() *Config {
 			continue
 		}
 		l := *login
-		l.Users = make(map[string]*Account, len(login.Users))
-		for user, account := range login.Users {
-			if account == nil {
+		l.Users = make([]*Account, 0, len(login.Users))
+		for _, account := range login.Users {
+			if account == nil || account.Username == "" {
 				continue
 			}
 			a := *account
@@ -332,7 +358,7 @@ func (c *Config) withStoredCredentials() *Config {
 				if a.InsecureStorage {
 					a.CredentialRef = ""
 				} else {
-					ref := credentialRef(site, user)
+					ref := credentialRef(site, a.Username)
 					data, err := json.Marshal(secrets)
 					if err == nil {
 						err = keyringSet(keyringService, ref, string(data))
@@ -348,11 +374,14 @@ func (c *Config) withStoredCredentials() *Config {
 					}
 				}
 			}
-			l.Users[user] = &a
+			l.Users = append(l.Users, &a)
 		}
 		if len(l.Users) == 0 {
 			continue
 		}
+		sort.Slice(l.Users, func(i, j int) bool {
+			return l.Users[i].Username < l.Users[j].Username
+		})
 		stored.Logins[site] = &l
 	}
 	return &stored
@@ -428,14 +457,23 @@ func sortedKeys[V any](m map[string]V) []string {
 
 // UserNames returns the users of a login in sorted order, active user first.
 func (l *Login) UserNames() []string {
+	if l == nil {
+		return nil
+	}
 	names := make([]string, 0, len(l.Users))
-	for u := range l.Users {
-		if u != l.User {
-			names = append(names, u)
+	hasActive := false
+	for _, a := range l.Users {
+		if a == nil || a.Username == "" {
+			continue
 		}
+		if a.Username == l.User {
+			hasActive = true
+			continue
+		}
+		names = append(names, a.Username)
 	}
 	sort.Strings(names)
-	if _, ok := l.Users[l.User]; ok {
+	if hasActive {
 		names = append([]string{l.User}, names...)
 	}
 	return names
@@ -461,25 +499,27 @@ func (c *Config) ActiveAccount(site string) (string, *Account, bool) {
 	if !ok || l == nil {
 		return "", nil, false
 	}
-	a, ok := l.Users[l.User]
-	return l.User, a, ok && a != nil
+	a := l.Account(l.User)
+	return l.User, a, a != nil
 }
 
 // Login stores an account and makes it active on site. The site becomes the
 // default only when there is none yet; `mw site default` changes it later.
 func (c *Config) Login(site, user string, a *Account) {
-	if a == nil {
+	if a == nil || user == "" {
 		return
 	}
 	l, ok := c.Logins[site]
 	if !ok || l == nil {
-		l = &Login{Users: map[string]*Account{}}
+		l = &Login{}
 		c.Logins[site] = l
 	}
-	if l.Users == nil {
-		l.Users = map[string]*Account{}
+	a.Username = user
+	if i := l.accountIndex(user); i >= 0 {
+		l.Users[i] = a
+	} else {
+		l.Users = append(l.Users, a)
 	}
-	l.Users[user] = a
 	l.User = user
 	if c.Context == "" {
 		c.Context = site
@@ -489,13 +529,14 @@ func (c *Config) Login(site, user string, a *Account) {
 // Logout removes a user from site. It returns the user that became active, if any.
 func (c *Config) Logout(site, user string) (string, error) {
 	l, ok := c.Logins[site]
-	if !ok {
+	if !ok || l == nil {
 		return "", fmt.Errorf("not logged in to %s", site)
 	}
-	if _, ok := l.Users[user]; !ok {
+	i := l.accountIndex(user)
+	if i < 0 {
 		return "", fmt.Errorf("not logged in to %s account %s", site, user)
 	}
-	delete(l.Users, user)
+	l.Users = append(l.Users[:i], l.Users[i+1:]...)
 	if len(l.Users) == 0 {
 		delete(c.Logins, site)
 		return "", nil
@@ -510,10 +551,10 @@ func (c *Config) Logout(site, user string) (string, error) {
 // Switch makes user the active account of site.
 func (c *Config) Switch(site, user string) error {
 	l, ok := c.Logins[site]
-	if !ok {
+	if !ok || l == nil {
 		return fmt.Errorf("not logged in to %s", site)
 	}
-	if _, ok := l.Users[user]; !ok {
+	if l.accountIndex(user) < 0 {
 		return fmt.Errorf("not logged in to %s account %s", site, user)
 	}
 	l.User = user
