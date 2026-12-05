@@ -3,6 +3,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -265,10 +266,16 @@ func (c *Config) Save() error {
 		return err
 	}
 	persisted := c.withStoredCredentials()
-	b, err := yaml.Marshal(persisted)
-	if err != nil {
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(persisted); err != nil {
 		return err
 	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	b := buf.Bytes()
 	if strings.TrimSpace(string(b)) == "{}" {
 		b = nil
 	}

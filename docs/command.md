@@ -55,29 +55,29 @@ mw
 ```yaml
 context: wikipedia
 farms:
-    wikimedia:
-        - host: en.wikipedia.org
-          aliases: [wikipedia.org, wikipedia]
-        - host: commons.wikimedia.org
-          aliases: [commons]
-    docs:
-        - host: wiki.example.org
-          aliases: [handbook]
-          api: https://wiki.example.org/docs/api.php
+  wikimedia:
+    - host: en.wikipedia.org
+      aliases: [wikipedia.org, wikipedia]
+    - host: commons.wikimedia.org
+      aliases: [commons]
+  docs:
+    - host: wiki.example.org
+      aliases: [handbook]
+      api: https://wiki.example.org/docs/api.php
 logins:
-    wikimedia:
-        user: Jane Doe
-        users:
-            - username: Jane Doe
-              auth: oauth2
-              oauth_token: ...
-    docs:
-        user: Bob
-        users:
-            - username: Bob
-              auth: botpassword
-              bot_name: Bob@mybot
-              bot_password: ...
+  wikimedia:
+    user: Jane Doe
+    users:
+      - username: Jane Doe
+        auth: oauth2
+        oauth_token: ...
+  docs:
+    user: Bob
+    users:
+      - username: Bob
+        auth: botpassword
+        bot_name: Bob@mybot
+        bot_password: ...
 ```
 
 `context` names the default site, farm alias, host or API URL. Each `farms` entry contains wiki endpoints. An endpoint uses `host`, optional `aliases` and optional `api`. When omitted, `api` defaults to `https://<host>/w/api.php`. A `host` such as `*.example.org` is a pattern whose `api` may use `{host}`; see [Host patterns](wikis.md#host-patterns). The farm name is also the login key, so every wiki in a farm shares its accounts. Each login's `user` is its active account. Account-password logins use `auth: session` and store `cookies`. See [Authentication](auth.md) for credential storage details.

@@ -170,7 +170,7 @@ func TestLoadDirHandlesNilLoginsAndAccounts(t *testing.T) {
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Contains(t, string(data), "- username: Jane Doe")
+	assert.Contains(t, string(data), "logins:\n  partial.example.org:\n    user: Jane Doe\n    users:\n      - username: Jane Doe\n")
 
 	reloaded, err := LoadDir(dir)
 	require.NoError(t, err)
