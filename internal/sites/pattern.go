@@ -100,9 +100,9 @@ func patternForAPI(cfg *config.Config, api string) (Resolved, bool) {
 	return Resolved{}, false
 }
 
-// checkPatterns reports a host pattern of the user's farms that is too wide,
-// rather than leave it out unnoticed.
-func checkPatterns(cfg *config.Config) error {
+// CheckPatterns checks the host patterns of the farms in cfg. Lookup and
+// ForAPI fail with its error, as a bad pattern could take in any host.
+func CheckPatterns(cfg *config.Config) error {
 	if cfg == nil {
 		return nil
 	}

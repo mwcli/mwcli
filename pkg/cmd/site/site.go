@@ -172,7 +172,10 @@ func newCmdList(f *cmdutil.Factory) *cobra.Command {
 				return listCached(f, cfg)
 			}
 			defer func() {
-				if n := len(notAddedKeys(cfg, f.APICache())); n > 0 && !builtin && ios.IsStdoutTTY() {
+				// Without a valid config the cache cannot be told apart from the
+				// sites, so nothing is reported.
+				if keys, err := notAddedKeys(cfg, f.APICache()); err == nil && len(keys) > 0 && !builtin && ios.IsStdoutTTY() {
+					n := len(keys)
 					fmt.Fprintf(ios.ErrOut, "mw also keeps the API of %d wiki(s) not added; list them with: mw site list --cached\n", n)
 				}
 			}()
@@ -221,8 +224,12 @@ func newCmdList(f *cmdutil.Factory) *cobra.Command {
 
 // notAddedKeys returns the cached targets, sorted, whose API is not an added
 // or built-in site. The others stay cached, as a page URL given to --wiki is
-// looked up in the cache before the sites.
-func notAddedKeys(cfg *config.Config, c *apicache.Cache) []string {
+// looked up in the cache before the sites. An entry whose API is not a valid
+// URL is not a site, so it is kept to be forgotten.
+func notAddedKeys(cfg *config.Config, c *apicache.Cache) ([]string, error) {
+	if err := sites.CheckPatterns(cfg); err != nil {
+		return nil, err
+	}
 	var keys []string
 	for _, k := range c.Keys() {
 		if r, err := sites.ForAPI(cfg, c.Entries[k].API); err == nil && r.Kind != sites.Unregistered {
@@ -230,13 +237,16 @@ func notAddedKeys(cfg *config.Config, c *apicache.Cache) []string {
 		}
 		keys = append(keys, k)
 	}
-	return keys
+	return keys, nil
 }
 
 func listCached(f *cmdutil.Factory, cfg *config.Config) error {
 	ios := f.IOStreams
 	c := f.APICache()
-	keys := notAddedKeys(cfg, c)
+	keys, err := notAddedKeys(cfg, c)
+	if err != nil {
+		return err
+	}
 	if len(keys) == 0 {
 		if ios.IsStdoutTTY() {
 			fmt.Fprintln(ios.ErrOut, "No APIs cached")
