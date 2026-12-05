@@ -643,3 +643,26 @@ farms:
 `, string(data))
 	assert.Equal(t, "https://wiki.example.org/w/api.php", c.Farm("docs").Sites[0].API, "saving leaves the loaded config alone")
 }
+
+func TestPageURLKeepsTheQueryOfTheAPI(t *testing.T) {
+	s := &Site{API: "https://wiki.example.org/w/api.php?wiki=docs"}
+	assert.Equal(t, "https://wiki.example.org/w/index.php?title=Main_Page&wiki=docs", s.PageURL("Main_Page"))
+	assert.Equal(t, "https://wiki.example.org/w/index.php?wiki=docs", s.IndexURL(nil))
+	s = &Site{API: "https://wiki.example.org/w/api.php"}
+	assert.Equal(t, "https://wiki.example.org/w/index.php?title=Special%3AVersion", s.PageURL("Special:Version"))
+	assert.Equal(t, "https://wiki.example.org/w/index.php", s.IndexURL(nil))
+	assert.Equal(t, "http://wiki.example.org:8080/index.php?title=A+B", (&Site{API: "http://wiki.example.org:8080/api.php"}).PageURL("A B"))
+}
+
+func TestSaveKeepsExplicitAPIOfPattern(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	old := "version: 1\nfarms:\n  - name: patterns\n    sites:\n      - host: '*.example.net'\n        api: https://*.example.net/w/api.php\n"
+	require.NoError(t, os.WriteFile(path, []byte(old), 0o600))
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	require.NoError(t, c.Save())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, old, string(data), "only https://{host}/w/api.php is the default of a pattern")
+}

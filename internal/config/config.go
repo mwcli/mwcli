@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -119,9 +120,27 @@ type Site struct {
 }
 
 // PageURL returns the URL of an index.php page such as "Special:Version".
-// index.php is next to api.php, in the wiki's script path.
 func (s *Site) PageURL(title string) string {
-	return strings.TrimSuffix(s.API, "api.php") + "index.php?title=" + url.QueryEscape(title)
+	return s.IndexURL(url.Values{"title": {title}})
+}
+
+// IndexURL returns the URL of index.php with the query of the API, such as
+// a parameter that picks a wiki, and params. index.php is next to api.php, in
+// the wiki's script path.
+func (s *Site) IndexURL(params url.Values) string {
+	u, err := url.Parse(s.API)
+	if err != nil {
+		u = &url.URL{Path: s.API}
+	}
+	dir, _ := path.Split(u.Path)
+	u.Path, u.RawPath = dir+"index.php", ""
+	q := u.Query()
+	for k, v := range params {
+		q[k] = v
+	}
+	u.RawQuery = q.Encode()
+	u.Fragment, u.RawFragment = "", ""
+	return u.String()
 }
 
 // FarmSite is a wiki endpoint and the names accepted for it within a farm.
@@ -140,7 +159,11 @@ const DefaultPatternAPI = "https://{host}/w/api.php"
 
 // withoutDefaultAPI returns w with API empty when it is the usual one.
 func (w FarmSite) withoutDefaultAPI() FarmSite {
-	if w.API == DefaultAPI(w.Host) || strings.HasPrefix(w.Host, "*.") && w.API == DefaultPatternAPI {
+	def := DefaultAPI(w.Host)
+	if strings.HasPrefix(w.Host, "*.") {
+		def = DefaultPatternAPI
+	}
+	if w.API == def {
 		w.API = ""
 	}
 	return w

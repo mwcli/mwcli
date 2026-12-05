@@ -71,18 +71,22 @@ type Target struct {
 	Cached string
 }
 
+func (t Target) site() *config.Site {
+	if t.Site != nil {
+		return t.Site
+	}
+	return &config.Site{API: t.API}
+}
+
 // PageURL returns the URL of an index.php page of the target.
 func (t Target) PageURL(title string) string {
-	if t.Site != nil {
-		return t.Site.PageURL(title)
-	}
-	return (&config.Site{API: t.API}).PageURL(title)
+	return t.site().PageURL(title)
 }
 
 // MainPageURL returns the URL of index.php with no title, which shows the
 // main page of the target.
 func (t Target) MainPageURL() string {
-	return strings.TrimSuffix(t.PageURL(""), "?title=")
+	return t.site().IndexURL(nil)
 }
 
 // SiteName picks the site name: --wiki, MW_WIKI, the default site, en.wikipedia.org.
