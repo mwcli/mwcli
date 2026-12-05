@@ -575,7 +575,7 @@ func (c *Config) withStoredCredentials(inUse map[string]bool) (*Config, map[*Acc
 						if inUse[ref] {
 							ref = unusedCredentialRef(farm.Name, a.Username)
 						}
-						err = keyringSet(keyringService, ref, string(data))
+						err = setKeyring(keyringService, ref, string(data))
 						written = err == nil
 					}
 					if err == nil {
@@ -621,6 +621,8 @@ func credentialRefs(c *Config) map[string]bool {
 }
 
 var writeConfigFile = writeFile
+
+var setKeyring = keyringSet
 
 func writeFile(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")

@@ -481,16 +481,32 @@ func TestFailedSaveRemovesNewKeyringEntries(t *testing.T) {
 	require.NoError(t, c.Save())
 	ref := credentialRef("wiki", "Alice")
 
+	var created []string
+	setKeyring = func(service, user, secret string) error {
+		created = append(created, user)
+		return keyringSet(service, user, secret)
+	}
+	t.Cleanup(func() { setKeyring = keyringSet })
 	_, a, _ := c.ActiveAccount("wiki")
 	a.OAuthToken = "refreshed"
 	failConfigWrite(t)
 	for range 2 {
 		require.Error(t, c.Save())
 	}
+	require.Len(t, created, 2, "each failed save wrote its own entry")
+	assert.NotEqual(t, created[0], created[1])
+	for _, r := range created {
+		assert.NotEqual(t, ref, r)
+		_, err = keyring.Get(keyringService, r)
+		assert.ErrorIs(t, err, keyring.ErrNotFound, "a failed save removes the entry it created")
+	}
+	data, err := keyring.Get(keyringService, ref)
+	require.NoError(t, err)
+	assert.Contains(t, data, `"tok"`, "the saved config's entry is untouched")
+
 	writeConfigFile = writeFile
 	require.NoError(t, c.Save())
 	assert.Equal(t, []string{a.CredentialRef}, keyringEntries(t, c), "only the saved entry is left")
-	assert.NotEqual(t, ref, a.CredentialRef)
 	_, err = keyring.Get(keyringService, ref)
 	assert.ErrorIs(t, err, keyring.ErrNotFound)
 	reloaded, err := LoadDir(dir)
