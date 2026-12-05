@@ -364,3 +364,28 @@ func TestUsernameMergeKeepsAccountWithKeyringCredentials(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "good", a.OAuthToken)
 }
+
+func TestUsernameMergeKeepsCredentialRefWhenSaveFails(t *testing.T) {
+	keyring.MockInit()
+	oauthRef := credentialRef("wiki", "Jane Doe")
+	require.NoError(t, keyring.Set(keyringService, oauthRef, `{"oauth_token":"good"}`))
+	require.NoError(t, keyring.Set(keyringService, "session-ref", `{"cookies":{"session":"abc"}}`))
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte("farms:\n  - name: wiki\n    users:\n      - username: Jane Doe\n        auth: oauth2\n        credential_ref: "+oauthRef+"\n      - username: Jane_Doe\n        auth: session\n        credential_ref: session-ref\n"), 0o600))
+
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	a := c.Farm("wiki").Account("Jane Doe")
+	require.NotNil(t, a)
+	assert.Equal(t, AuthSession, a.Auth)
+	assert.Equal(t, "session-ref", a.CredentialRef)
+
+	// A directory in place of config.yml makes the final rename fail.
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.MkdirAll(filepath.Join(path, "keep"), 0o700))
+	require.Error(t, c.Save())
+	data, err := keyring.Get(keyringService, oauthRef)
+	require.NoError(t, err)
+	assert.Contains(t, data, "good", "the old config's OAuth 2 credentials stay intact")
+}

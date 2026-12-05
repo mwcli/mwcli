@@ -469,7 +469,10 @@ func (c *Config) withStoredCredentials() *Config {
 				if a.InsecureStorage {
 					a.CredentialRef = ""
 				} else {
-					ref := credentialRef(farm.Name, a.Username)
+					ref := a.CredentialRef
+					if ref == "" {
+						ref = credentialRef(farm.Name, a.Username)
+					}
 					data, err := json.Marshal(secrets)
 					if err == nil {
 						err = keyringSet(keyringService, ref, string(data))
