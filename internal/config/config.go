@@ -206,7 +206,9 @@ func (f *Farm) ActiveUser() string {
 
 // Config is config.yml of the configuration directory.
 type Config struct {
-	Dir     string  `yaml:"-"`
+	Dir string `yaml:"-"`
+	// Version is the format of config.yml. Save writes the current Version.
+	Version int     `yaml:"version,omitempty"`
 	Context string  `yaml:"context,omitempty"`
 	Farms   []*Farm `yaml:"farms,omitempty"`
 	// keyring maps the keyring entries config.yml pointed at when it was read
@@ -283,10 +285,20 @@ func Load() (*Config, error) {
 	return LoadDir(Dir())
 }
 
-// LoadDir reads the configuration from dir.
+// LoadDir reads the configuration from dir. A config.yml of an older version
+// is first migrated to the current one.
 func LoadDir(dir string) (*Config, error) {
+	return loadDir(dir, false)
+}
+
+// loadDir reads the configuration from dir; locked tells whether the caller
+// holds the lock.
+func loadDir(dir string, locked bool) (*Config, error) {
 	c := &Config{Dir: dir}
 	b, err := os.ReadFile(c.Path())
+	if err == nil {
+		b, err = c.migrate(b, locked)
+	}
 	c.read = b
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -301,9 +313,26 @@ func LoadDir(dir string) (*Config, error) {
 	for ref := range credentialRefs(c) {
 		c.keyring[ref] = ""
 	}
-	cleanedFarms := make([]*Farm, 0, len(c.Farms))
-	seenFarms := make(map[string]bool, len(c.Farms))
+	farms, err := cleanFarms(c.Farms)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", c.Path(), err)
+	}
+	c.Farms = farms
+	if err := c.loadCredentials(); err != nil {
+		return nil, err
+	}
 	for _, farm := range c.Farms {
+		farm.mergeDuplicateUsers()
+	}
+	return c, nil
+}
+
+// cleanFarms drops empty farms and accounts, normalizes user names and checks
+// farm names.
+func cleanFarms(farms []*Farm) ([]*Farm, error) {
+	cleanedFarms := make([]*Farm, 0, len(farms))
+	seenFarms := make(map[string]bool, len(farms))
+	for _, farm := range farms {
 		if farm == nil {
 			continue
 		}
@@ -328,14 +357,14 @@ func LoadDir(dir string) (*Config, error) {
 			if len(farm.Sites) == 0 && len(farm.Users) == 0 && farm.Site == "" {
 				continue
 			}
-			return nil, fmt.Errorf("parse %s: farm entry is missing name", c.Path())
+			return nil, errors.New("farm entry is missing name")
 		}
 		if !ValidSiteName(farm.Name) {
-			return nil, fmt.Errorf("parse %s: invalid farm name %q", c.Path(), farm.Name)
+			return nil, fmt.Errorf("invalid farm name %q", farm.Name)
 		}
 		key := strings.ToLower(farm.Name)
 		if seenFarms[key] {
-			return nil, fmt.Errorf("parse %s: duplicate farm %q", c.Path(), farm.Name)
+			return nil, fmt.Errorf("duplicate farm %q", farm.Name)
 		}
 		seenFarms[key] = true
 		if len(farm.Sites) == 0 && len(farm.Users) == 0 && farm.Site == "" {
@@ -343,14 +372,7 @@ func LoadDir(dir string) (*Config, error) {
 		}
 		cleanedFarms = append(cleanedFarms, farm)
 	}
-	c.Farms = cleanedFarms
-	if err := c.loadCredentials(); err != nil {
-		return nil, err
-	}
-	for _, farm := range c.Farms {
-		farm.mergeDuplicateUsers()
-	}
-	return c, nil
+	return cleanedFarms, nil
 }
 
 // mergeDuplicateUsers keeps one account per user name, after credentials are
@@ -396,7 +418,7 @@ func Update(dir string, change func(*Config) error) error {
 		return err
 	}
 	defer unlock()
-	c, err := LoadDir(dir)
+	c, err := loadDir(dir, true)
 	if err != nil {
 		return err
 	}
@@ -420,6 +442,7 @@ func (c *Config) save() error {
 		inUse[ref] = true
 	}
 	persisted, saved := c.withStoredCredentials(inUse)
+	persisted.Version = Version
 	b, err := encodeConfig(persisted)
 	if err == nil {
 		err = writeConfigFile(c.Path(), b)
@@ -532,11 +555,10 @@ func encodeConfig(c *Config) ([]byte, error) {
 	if err := enc.Close(); err != nil {
 		return nil, err
 	}
-	b := buf.Bytes()
-	if strings.TrimSpace(string(b)) == "{}" {
-		b = nil
+	if c.Context == "" && len(c.Farms) == 0 {
+		return nil, nil
 	}
-	return b, nil
+	return buf.Bytes(), nil
 }
 
 func parseConfig(b []byte) *Config {
