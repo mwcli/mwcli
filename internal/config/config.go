@@ -547,13 +547,14 @@ func parseConfig(b []byte) *Config {
 	return &c
 }
 
-// lockDir holds config.yml.lock so that saves from several mw commands do not
+// lockDir holds .config.yml.lock, hidden like the temporary files of
+// writeFile, so that saves from several mw commands do not
 // interleave between checking config.yml and removing unused keyring entries.
 func lockDir(dir string) (func(), error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, configFile+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, "."+configFile+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}

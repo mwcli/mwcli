@@ -587,3 +587,18 @@ func TestUpdateHoldsTheLockFromReadToSave(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "wiki", reloaded.Context, "a failed change saves nothing")
 }
+
+func TestSaveLockFileIsHidden(t *testing.T) {
+	dir := t.TempDir()
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	c.Context = "wiki"
+	require.NoError(t, c.Save())
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	assert.ElementsMatch(t, []string{configFile, "." + configFile + ".lock"}, names)
+}
