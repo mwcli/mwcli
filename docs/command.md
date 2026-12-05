@@ -53,6 +53,7 @@ mw
 ## config.yml
 
 ```yaml
+version: 2
 context: wikipedia
 farms:
   - name: wikimedia
@@ -80,7 +81,7 @@ farms:
         credential_ref: ...
 ```
 
-`context` names the default site, farm alias, host or API URL. `farms` is an ordered list of farms, checked in listed order. Each entry groups a farm's wiki endpoints (`sites`) and stored accounts (`users`). An endpoint uses `host`, optional `aliases` and optional `api`. When omitted, `api` defaults to `https://<host>/w/api.php`. A `host` such as `*.example.org` is a pattern whose `api` may use `{host}`; see [Host patterns](wikis.md#host-patterns). `site` names the farm's default site (host, alias or API URL); when omitted, the first non-pattern entry in `sites` is the default. `user` names the farm's active account; when omitted, the first account in `users` is active. A `username` is stored as the wiki gives it, with spaces; `user:` and `--user` also accept underscores, so `Jane_Doe` is the account `Jane Doe`. Every wiki in a farm shares its accounts. Account-password logins use `auth: session` and store `cookies`. See [Authentication](auth.md) for credential storage details.
+`version` is the format of the file; mw writes it on every save. A file of an older version is converted when mw reads it, and the old file is kept next to it as `config.yml.v1.bak`. A file without `version` is version 1 when its `farms` is a map or it has `logins`, else version 2. `context` names the default site, farm alias, host or API URL. `farms` is an ordered list of farms, checked in listed order. Each entry groups a farm's wiki endpoints (`sites`) and stored accounts (`users`). An endpoint uses `host`, optional `aliases` and optional `api`. When omitted, `api` defaults to `https://<host>/w/api.php`. A `host` such as `*.example.org` is a pattern whose `api` may use `{host}`; see [Host patterns](wikis.md#host-patterns). `site` names the farm's default site (host, alias or API URL); when omitted, the first non-pattern entry in `sites` is the default. `user` names the farm's active account; when omitted, the first account in `users` is active. A `username` is stored as the wiki gives it, with spaces; `user:` and `--user` also accept underscores, so `Jane_Doe` is the account `Jane Doe`. Every wiki in a farm shares its accounts. Account-password logins use `auth: session` and store `cookies`. See [Authentication](auth.md) for credential storage details.
 
 ## Exit status
 

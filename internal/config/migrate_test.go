@@ -1,0 +1,123 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/zalando/go-keyring"
+)
+
+const v1Config = `context: docs
+farms:
+  docs:
+    - host: wiki.example.org
+      aliases: [handbook]
+  acme:
+    - host: '*.acme.example'
+      api: https://{host}/w/api.php
+logins:
+  docs:
+    user: Carol
+    users:
+      Bob:
+        auth: botpassword
+        bot_name: Bob@mybot
+        bot_password: secret
+      Carol:
+        auth: oauth2
+        credential_ref: carol-ref
+  wiki.example.net:
+    users:
+      Jane_Doe:
+        auth: session
+        cookies:
+          session: abc
+`
+
+func TestLoadMigratesVersion1(t *testing.T) {
+	keyring.MockInit()
+	require.NoError(t, keyring.Set(keyringService, "carol-ref", `{"oauth_token":"carol-token"}`))
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte(v1Config), 0o600))
+
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	assert.Equal(t, Version, c.Version)
+	assert.Equal(t, "docs", c.Context)
+	require.Len(t, c.Farms, 3)
+	assert.Equal(t, []string{"docs", "acme", "wiki.example.net"}, []string{c.Farms[0].Name, c.Farms[1].Name, c.Farms[2].Name})
+	assert.Equal(t, []FarmSite{{Host: "wiki.example.org", Aliases: []string{"handbook"}}}, c.Farms[0].Sites)
+	assert.Equal(t, "https://{host}/w/api.php", c.Farms[1].Sites[0].API)
+
+	user, a, ok := c.ActiveAccount("docs")
+	require.True(t, ok)
+	assert.Equal(t, "Carol", user)
+	assert.Equal(t, "carol-token", a.OAuthToken, "keyring credentials still load")
+	assert.Equal(t, []string{"Carol", "Bob"}, c.Farm("docs").UserNames())
+	bob := c.Farm("docs").Account("Bob")
+	assert.Equal(t, "secret", bob.BotPassword)
+	assert.True(t, bob.InsecureStorage, "plaintext credentials stay in config.yml")
+	user, a, ok = c.ActiveAccount("wiki.example.net")
+	require.True(t, ok)
+	assert.Equal(t, "Jane Doe", user)
+	assert.Equal(t, "abc", a.Cookies["session"])
+
+	backup, err := os.ReadFile(path + ".v1.bak")
+	require.NoError(t, err)
+	assert.Equal(t, v1Config, string(backup))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "version: 2\n")
+	assert.NotContains(t, string(data), "logins:")
+
+	require.NoError(t, os.Remove(path+".v1.bak"))
+	again, err := LoadDir(dir)
+	require.NoError(t, err)
+	assert.Len(t, again.Farms, 3)
+	assert.NoFileExists(t, path+".v1.bak", "a migrated file is not migrated again")
+	require.NoError(t, again.Save(), "the migrated file is what was read")
+}
+
+func TestUpdateMigratesVersion1(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte("farms:\n  docs:\n    - host: wiki.example.org\n"), 0o600))
+	require.NoError(t, Update(dir, func(c *Config) error {
+		c.Context = "docs"
+		return nil
+	}))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "version: 2\ncontext: docs\nfarms:\n  - name: docs\n    sites:\n      - host: wiki.example.org\n", string(data))
+	assert.FileExists(t, path+".v1.bak")
+}
+
+func TestUnversionedVersion2IsNotMigrated(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte("context: docs\nfarms:\n  - name: docs\n    sites:\n      - host: wiki.example.org\n"), 0o600))
+	c, err := LoadDir(dir)
+	require.NoError(t, err)
+	assert.Len(t, c.Farms, 1)
+	assert.NoFileExists(t, path+".v1.bak")
+	require.NoError(t, c.Save())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "version: 2\n", "the next save adds the version")
+}
+
+func TestLoadRejectsNewerOrInvalidVersion(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFile)
+	require.NoError(t, os.WriteFile(path, []byte("version: 3\nfarms: {}\n"), 0o600))
+	_, err := LoadDir(dir)
+	assert.ErrorContains(t, err, "newer than this mw supports")
+
+	require.NoError(t, os.WriteFile(path, []byte("version: two\n"), 0o600))
+	_, err = LoadDir(dir)
+	assert.ErrorContains(t, err, "invalid version")
+}
