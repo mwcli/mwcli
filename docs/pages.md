@@ -81,6 +81,19 @@ mw user contribs Example --namespace 0 --json title --jq '.[].title' | sort -u
 
 The JSON fields are named as in the MediaWiki API (`list=usercontribs`): `revid`, `parentid`, `pageid`, `ns`, `title`, `timestamp`, `user`, `comment`, `size`, `sizediff`, `minor`, `new`, `top` and `tags`.
 
+## A user
+
+`mw user view USER` shows a user as the wiki has it: the name (`Jane_Doe` is `Jane Doe`, and the wiki may change the case of the first letter), the user ID, when the account was registered, the number of edits, its groups and whether it is blocked now, with who blocked it and when, the expiry (`never` for no end) and the reason. Every account is in the groups `*` and `user`, so the terminal view leaves them out. On a terminal the fields line up; in a pipe each line is a field name and its value, separated by a tab. `--web` opens the user's contributions page.
+
+```sh
+mw user view Example
+mw user view Example --json editcount,groups,blocked
+```
+
+The JSON fields are named as in the MediaWiki API (`list=users`): `userid`, `name`, `editcount`, `registration`, `groups`, `blockid`, `blockedby`, `blockedtimestamp`, `blockexpiry`, `blockreason`, `blockpartial` and `blocknocreate`, and `blocked`, which tells whether the user is blocked now. `registration` is `null` when the wiki does not know it, as for some old accounts, and the block fields are `null` when the user is not blocked.
+
+A name with no account, or one that cannot be a user name, is an error. An IP address has no account either; `mw user contribs` lists its edits.
+
 ## Logs
 
 `mw log list` lists the entries of the wiki's logs, newest first: time in UTC, type and action (such as `delete/restore`), who made the entry, the page it is about, details and the comment. Details are shown for moves (`→ New title`), blocks (`1 year (nocreate)`) and protections carried over by a move (`← Old title`). A value hidden on the wiki is shown as `(hidden)`. On a terminal the columns line up and long comments are shortened; in a pipe each line is the log ID, the time in ISO 8601, type/action, user, page, details and the full comment, separated by tabs.
