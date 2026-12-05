@@ -53,7 +53,7 @@ farms:
       - host: en.wiktionary.org
         aliases: [wiktionary, wikt]
       - host: foundation.wikimedia.org
-        aliases: [wikimedia]
+        aliases: [foundation]
       - host: meta.wikimedia.org
         aliases: [meta, metawikimedia]
       - host: species.wikimedia.org

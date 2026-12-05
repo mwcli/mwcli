@@ -81,8 +81,14 @@ func TestAPIURLDefaultDisambiguatesBuiltinHost(t *testing.T) {
 }
 
 func TestFarmDefaultSiteSelection(t *testing.T) {
-	// Built-in wikimedia farm defaults to en.wikipedia.org.
+	// Built-in wikimedia farm defaults to en.wikipedia.org, and foundation keeps its own alias.
 	assert.Equal(t, "https://en.wikipedia.org/w/api.php", FarmAPI(nil, "wikimedia"))
+	r, err := Lookup(nil, "wikimedia")
+	require.NoError(t, err)
+	assert.Equal(t, Resolved{Name: "en.wikipedia.org", LoginKey: "wikimedia", Site: &config.Site{API: "https://en.wikipedia.org/w/api.php", Aliases: []string{"wikipedia.org", "wikipedia", "enwiki"}}, Kind: BuiltIn}, r)
+	r, err = Lookup(nil, "foundation")
+	require.NoError(t, err)
+	assert.Equal(t, Resolved{Name: "foundation.wikimedia.org", LoginKey: "wikimedia", Site: &config.Site{API: "https://foundation.wikimedia.org/w/api.php", Aliases: []string{"foundation"}}, Kind: BuiltIn}, r)
 
 	// Explicit site overrides the default on a user farm (by alias or host) and falls back to first non-pattern site.
 	cfg := &config.Config{Farms: map[string]*config.Farm{
@@ -98,7 +104,7 @@ func TestFarmDefaultSiteSelection(t *testing.T) {
 			Site: "kowiki",
 		},
 	}}
-	r, err := Lookup(cfg, "docs")
+	r, err = Lookup(cfg, "docs")
 	require.NoError(t, err)
 	assert.Equal(t, "https://wiki.example.org/docs/api.php", r.Site.API)
 	assert.Equal(t, "https://wiki.example.org/docs/api.php", FarmAPI(cfg, "docs"))

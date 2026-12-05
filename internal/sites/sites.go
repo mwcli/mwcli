@@ -233,6 +233,11 @@ func Lookup(cfg *config.Config, name string) (Resolved, error) {
 		return resolved(cfg, r.Name, r.Site, r.Kind), nil
 	}
 	if !strings.Contains(name, ".") {
+		if bfName, bf, ok := builtinFarmByName(name); ok {
+			if w, ok := defaultFarmSite(bf.Site, bf.Sites); ok {
+				return Resolved{Name: strings.ToLower(w.Host), LoginKey: bfName, Site: farmSite(w), Kind: BuiltIn}, nil
+			}
+		}
 		return Resolved{}, fmt.Errorf("unknown site %q; add it with `mw site add %s URL`, or give a host name", name, name)
 	}
 	host := strings.ToLower(name)
