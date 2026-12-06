@@ -57,7 +57,7 @@ For OAuth 1.0a, run `mw auth login --wiki <site> --oauth1 --web`. mw asks for th
 
 **Log in**: `mw auth login --wiki <site> --username Alice` reads the password from `MW_PASSWORD` or a no-echo prompt and logs in through `clientlogin`, asking the wiki to keep the session. mw stores only the session cookies.
 
-**Two-factor and other steps**: when the wiki asks for more after the password, such as the code of an authenticator app (OATHAuth) or one sent by email, mw shows the wiki's message and asks for each field. Without a terminal, set `MW_OTP` to the two-factor code; another field cannot be answered without a prompt. Consider a bot password for scripts instead: it needs no second step.
+**Two-factor and other steps**: when the wiki asks for more after the password, such as the code of an authenticator app (OATHAuth) or one sent by email, mw shows the wiki's message and asks for each field. Two-factor codes are short lived and meant to be typed by a person, so this login needs a terminal. For scripts, use a bot password or an OAuth token: they need no second step.
 
 **LDAP domains**: on a wiki that logs in through LDAP with several domains, add `--domain NAME` to a password or bot password login. A bot password keeps its domain for the logins of later runs.
 

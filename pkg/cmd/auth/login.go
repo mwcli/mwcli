@@ -420,31 +420,22 @@ func passwordLogin(ctx context.Context, f *cmdutil.Factory, t cmdutil.Target, us
 	return &config.Account{Auth: config.AuthSession, Cookies: c.Cookies()}, u.Name, nil
 }
 
-// OTPEnv holds a two-factor code for a login without a prompt.
-const OTPEnv = "MW_OTP"
-
-// answerLogin answers the fields a wiki asks for after the password, such as
-// a two-factor code: the OATHToken field from MW_OTP, others from prompts.
+// answerLogin asks at prompts for the fields a wiki needs after the password,
+// such as a two-factor code. Without a terminal they cannot be answered.
 func answerLogin(ctx context.Context, ios *iostreams.IOStreams) func(string, []api.LoginField) (map[string]string, error) {
 	return func(message string, fields []api.LoginField) (map[string]string, error) {
+		if !ios.CanPrompt() {
+			labels := make([]string, len(fields))
+			for i, fl := range fields {
+				labels[i] = fieldLabel(fl)
+			}
+			return nil, cmdutil.FlagErrorf("the wiki asks for %s: %s\nlog in on a terminal; for scripts, use a bot password from Special:BotPasswords, which needs no second step", strings.Join(labels, ", "), message)
+		}
+		if message != "" {
+			fmt.Fprintln(ios.ErrOut, message)
+		}
 		answers := map[string]string{}
-		var missing []string
-		shown := false
 		for _, fl := range fields {
-			if fl.Name == "OATHToken" {
-				if code := os.Getenv(OTPEnv); code != "" {
-					answers[fl.Name] = code
-					continue
-				}
-			}
-			if !ios.CanPrompt() {
-				missing = append(missing, fieldLabel(fl))
-				continue
-			}
-			if !shown && message != "" {
-				fmt.Fprintln(ios.ErrOut, message)
-				shown = true
-			}
 			label := "? " + fieldLabel(fl)
 			if len(fl.Options) > 0 {
 				label += " (" + strings.Join(optionKeys(fl.Options), ", ") + ")"
@@ -458,9 +449,6 @@ func answerLogin(ctx context.Context, ios *iostreams.IOStreams) func(string, []a
 				return nil, err
 			}
 			answers[fl.Name] = v
-		}
-		if len(missing) > 0 {
-			return nil, cmdutil.FlagErrorf("the wiki asks for %s: %s\nrun interactively, or for a two-factor code set %s", strings.Join(missing, ", "), message, OTPEnv)
 		}
 		return answers, nil
 	}

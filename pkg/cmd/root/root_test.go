@@ -1985,12 +1985,11 @@ func TestPageEditDryRun(t *testing.T) {
 	assert.Empty(t, e.wiki.edits, "nothing is saved")
 }
 
-// A password login answers the fields the wiki asks for next, such as a
-// two-factor code, from MW_OTP or a prompt.
+// A password login asks at a prompt for the fields the wiki needs next, such
+// as a two-factor code; without a terminal it cannot answer them.
 func TestPasswordLoginTwoFactor(t *testing.T) {
 	e := newEnv(t)
 	t.Setenv("MW_PASSWORD", "pw")
-	t.Setenv("MW_OTP", "")
 	_, stderr, code := e.run("", "auth", "login", "--wiki", e.api, "--username", "Jmnote")
 	require.Equal(t, 0, code, stderr)
 	cfg, _ := config.LoadDir(e.dir)
@@ -1999,22 +1998,16 @@ func TestPasswordLoginTwoFactor(t *testing.T) {
 	_, stderr, code = e.run("", "auth", "login", "--wiki", e.api, "--username", "TwoFA")
 	assert.Equal(t, 2, code)
 	assert.Contains(t, stderr, "the wiki asks for Token: Enter a verification code from your authentication device.")
-	assert.Contains(t, stderr, "set MW_OTP")
+	assert.Contains(t, stderr, "log in on a terminal; for scripts, use a bot password")
 
-	t.Setenv("MW_OTP", "000000")
-	_, stderr, code = e.run("", "auth", "login", "--wiki", e.api, "--username", "TwoFA")
+	e.interactive = true
+	defer func() { e.interactive = false }()
+	_, stderr, code = e.run("000000\n", "auth", "login", "--wiki", e.api, "--username", "TwoFA")
 	assert.Equal(t, 1, code)
 	assert.Contains(t, stderr, "login FAIL: Verification failed.")
 
-	t.Setenv("MW_OTP", "123456")
-	_, stderr, code = e.run("", "auth", "login", "--wiki", e.api, "--username", "TwoFA")
-	require.Equal(t, 0, code, stderr)
-
-	// Asked at a prompt, with the wiki's message; hidden fields are not asked.
-	t.Setenv("MW_OTP", "")
-	e.interactive = true
+	// Asked with the wiki's message; hidden fields are not asked.
 	_, stderr, code = e.run("123456\n", "auth", "login", "--wiki", e.api, "--username", "TwoFA")
-	e.interactive = false
 	require.Equal(t, 0, code, stderr)
 	assert.Contains(t, stderr, "Enter a verification code from your authentication device.\n? Token: ")
 	assert.NotContains(t, stderr, "hiddenfield")
