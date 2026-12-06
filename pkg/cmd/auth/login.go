@@ -65,7 +65,7 @@ func newCmdLogin(f *cmdutil.Factory) *cobra.Command {
 			--with-token reads the token from standard input. --username logs in with a
 			password, read from MW_PASSWORD or a prompt; a name such as Alice@mybot, or
 			any name with --bot-password, is a bot password, which mw stores and uses to
-			log in again on each run, only at the site it was created for. Of an
+			log in again on each run, on every wiki of the site's farm. Of an
 			account password mw stores only the session, unless --save-password is
 			given: then mw also stores the password and logs in again when the wiki
 			has ended the session. Without either, mw asks.

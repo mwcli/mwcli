@@ -49,7 +49,7 @@ For OAuth 1.0a, run `mw auth login --wiki <site> --oauth1 --web`. mw asks for th
 
 **Create**: on the wiki, open `Special:BotPasswords`, give the bot password a name such as `mybot` and choose the grants. The wiki shows the login name, such as `Alice@mybot`, and the password once.
 
-**Log in**: `mw auth login --wiki <site> --username Alice@mybot` reads the password from `MW_PASSWORD` or a no-echo prompt. On a wiki that separates the user and bot names with something other than `@` (`$wgUserrightsInterwikiDelimiter`), add `--bot-password`. mw stores the bot password and logs in with it again on each run, since a bot password session is short lived. When several wikis share a host, add each with its own site name so that each keeps its own credentials.
+**Log in**: `mw auth login --wiki <site> --username Alice@mybot` reads the password from `MW_PASSWORD` or a no-echo prompt. On a wiki that separates the user and bot names with something other than `@` (`$wgUserrightsInterwikiDelimiter`), add `--bot-password`. mw stores the bot password and logs in with it again on each run, since a bot password session is short lived. Like every login, it is used on all the wikis of the site's farm, which share accounts; keep a wiki that must not receive it in a farm of its own. When several wikis share a host, add each with its own site name so that each keeps its own credentials.
 
 **Revoke**: delete or reset it at `Special:BotPasswords`.
 
