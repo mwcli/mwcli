@@ -99,8 +99,10 @@ type Account struct {
 	BotName     string `yaml:"bot_name,omitempty"`
 	BotPassword string `yaml:"bot_password,omitempty"`
 	// Password is an account password saved with --save-password, so that a
-	// session that has ended is logged in again.
-	Password string `yaml:"password,omitempty"`
+	// session that has ended is logged in again, only at PasswordAPI, the
+	// api.php it was given to.
+	Password    string `yaml:"password,omitempty"`
+	PasswordAPI string `yaml:"password_api,omitempty"`
 	// Domain is the LDAP authentication domain a bot password, or a saved
 	// account password, logs in with.
 	Domain string `yaml:"domain,omitempty"`

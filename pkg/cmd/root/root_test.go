@@ -3398,8 +3398,27 @@ func TestSavePassword(t *testing.T) {
 	assert.Equal(t, logins+1, len(e.wiki.domains))
 	assert.Equal(t, "bot", session("Jmnote").Cookies["fakesession"])
 
+	assert.Equal(t, e.api, session("Jmnote").PasswordAPI)
+
+	// Another wiki of the farm shares the session but is never sent the password.
+	cfg, err := config.LoadDir(e.dir)
+	require.NoError(t, err)
+	other := e.base + "/other/api.php"
+	farm := cfg.Farm(e.host)
+	farm.Sites = append(farm.Sites, config.FarmSite{Host: "other.test", API: other})
+	require.NoError(t, cfg.Save())
+	expire("Jmnote")
+	logins = len(e.wiki.domains)
+	_, stderr, code = e.run("", "page", "view", "Sandbox", "--wiki", "other.test")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, logins, len(e.wiki.domains))
+	assert.Equal(t, "ended", session("Jmnote").Cookies["fakesession"])
+	_, stderr, code = e.run("", "page", "view", "Sandbox", "--wiki", e.api)
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, logins+1, len(e.wiki.domains))
+
 	// A saved password the wiki no longer accepts.
-	cfg, _ := config.LoadDir(e.dir)
+	cfg, _ = config.LoadDir(e.dir)
 	cfg.Farm(e.host).Account("Jmnote").Password = "old"
 	require.NoError(t, cfg.Save())
 	expire("Jmnote")

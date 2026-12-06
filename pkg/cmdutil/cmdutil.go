@@ -284,10 +284,11 @@ func saveRefreshedToken(dir, key string, before, account *config.Account) error 
 
 // RenewSessionIfNeeded logs in again with an account password saved with
 // --save-password when the wiki no longer knows the session, and saves the new
-// session. What the wiki asks for after the password, such as a two-factor
-// code, is asked at a prompt.
+// session. The password goes only to the api.php it was saved at, not to the
+// other wikis of its farm. What the wiki asks for after the password, such as
+// a two-factor code, is asked at a prompt.
 func RenewSessionIfNeeded(ctx context.Context, ios *iostreams.IOStreams, cfg *config.Config, t Target, account *config.Account) error {
-	if account == nil || account.Auth != config.AuthSession || account.Password == "" {
+	if account == nil || account.Auth != config.AuthSession || account.Password == "" || account.PasswordAPI != t.API {
 		return nil
 	}
 	c, err := NewClient(t.API, account)
@@ -334,7 +335,7 @@ func RenewSessionIfNeeded(ctx context.Context, ios *iostreams.IOStreams, cfg *co
 func saveRenewedSession(dir, key string, before, account *config.Account) error {
 	return config.Update(dir, func(cfg *config.Config) error {
 		stored := cfg.Farm(key).Account(account.Username)
-		if stored == nil || stored.Auth != before.Auth || stored.Password != before.Password {
+		if stored == nil || stored.Auth != before.Auth || stored.Password != before.Password || stored.PasswordAPI != before.PasswordAPI {
 			return config.ErrChanged
 		}
 		stored.Cookies = account.Cookies
