@@ -100,7 +100,7 @@ Command-line tools:
 
 | Project | Command | Language | Works with |
 | --- | --- | --- | --- |
-| [a Wikimedia CLI](https://gitlab.wikimedia.org/repos/releng/cli) | `wm`, formerly `mw` | Go | Wikimedia services and a MediaWiki development environment |
+| [a Wikimedia CLI](https://gitlab.wikimedia.org/repos/releng/cli) | `mw` (also `wm`) | Go | Wikimedia services and a MediaWiki development environment |
 | [MediaWiki CLI](https://mwcli.toolforge.org/) by Sam Wilson | `mwcli` | PHP | any MediaWiki wiki: uploads, downloads, page exports |
 | [wikibase-cli](https://codeberg.org/maxlath/wikibase-cli) | `wb` | JavaScript | Wikidata and other Wikibase instances |
 
