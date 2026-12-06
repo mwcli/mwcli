@@ -217,10 +217,15 @@ func Credentials(cfg *config.Config, t Target) (AuthSource, bool) {
 }
 
 // Client returns an API client for t, authenticated when credentials exist.
-func Client(ctx context.Context, cfg *config.Config, t Target) (*api.Client, bool, error) {
+// An ended session of a saved account password is logged in again, asking at
+// the factory's prompt for a two-factor code.
+func (f *Factory) Client(ctx context.Context, cfg *config.Config, t Target) (*api.Client, bool, error) {
 	src, ok := Credentials(cfg, t)
 	if ok && !src.FromEnv {
 		if err := RefreshOAuth2IfNeeded(ctx, cfg, t, src.Account); err != nil {
+			return nil, false, err
+		}
+		if err := RenewSessionIfNeeded(ctx, f.IOStreams, cfg, t, src.Account); err != nil {
 			return nil, false, err
 		}
 	}
@@ -273,6 +278,67 @@ func saveRefreshedToken(dir, key string, before, account *config.Account) error 
 			return config.ErrChanged
 		}
 		stored.OAuthToken, stored.OAuthRefreshToken, stored.OAuthExpiry = account.OAuthToken, account.OAuthRefreshToken, account.OAuthExpiry
+		return nil
+	})
+}
+
+// RenewSessionIfNeeded logs in again with an account password saved with
+// --save-password when the wiki no longer knows the session, and saves the new
+// session. The password goes only to the api.php it was saved at, not to the
+// other wikis of its farm. What the wiki asks for after the password, such as
+// a two-factor code, is asked at a prompt.
+func RenewSessionIfNeeded(ctx context.Context, ios *iostreams.IOStreams, cfg *config.Config, t Target, account *config.Account) error {
+	if account == nil || account.Auth != config.AuthSession || account.Password == "" || account.PasswordAPI != t.API {
+		return nil
+	}
+	c, err := NewClient(t.API, account)
+	if err != nil {
+		return err
+	}
+	if _, err := c.User(ctx); !errors.Is(err, api.ErrNotLoggedIn) {
+		// A live session, or an error the command will meet too.
+		return nil
+	}
+	fresh, err := NewClient(t.API, nil)
+	if err != nil {
+		return err
+	}
+	prompt := LoginAnswer(ctx, ios)
+	answer := func(message string, fields []api.LoginField) (map[string]string, error) {
+		if !ios.CanPrompt() {
+			return nil, &AuthError{Err: fmt.Errorf("the session for %s has ended and the wiki asks for more than the saved password to log in again: %s\nrun the command on a terminal, or `mw auth login --wiki %s`; for scripts, use a bot password", t.Name, message, t.Name)}
+		}
+		fmt.Fprintf(ios.ErrOut, "The session for %s has ended; logging in again as %s\n", t.Name, account.Username)
+		return prompt(message, fields)
+	}
+	if err := fresh.Login(ctx, account.Username, account.Password, api.LoginOptions{Domain: account.Domain, Answer: answer}); err != nil {
+		var ae *AuthError
+		if errors.As(err, &ae) {
+			return err
+		}
+		return &AuthError{Err: fmt.Errorf("the session for %s has ended and logging in again with the saved password failed: %w\nrun `mw auth login --wiki %s`", t.Name, err, t.Name)}
+	}
+	before := *account
+	account.Cookies = fresh.Cookies()
+	err = cfg.Save()
+	if errors.Is(err, config.ErrChanged) {
+		err = saveRenewedSession(cfg.Dir, loginKey(t), &before, account)
+	}
+	if err != nil {
+		fmt.Fprintf(ios.ErrOut, "warning: could not save the new session for %s: %v; mw will log in again next time\n", t.Name, err)
+	}
+	return nil
+}
+
+// saveRenewedSession stores a renewed session in config.yml as another mw
+// command left it, while the stored account still has the same password.
+func saveRenewedSession(dir, key string, before, account *config.Account) error {
+	return config.Update(dir, func(cfg *config.Config) error {
+		stored := cfg.Farm(key).Account(account.Username)
+		if stored == nil || stored.Auth != before.Auth || stored.Password != before.Password || stored.PasswordAPI != before.PasswordAPI {
+			return config.ErrChanged
+		}
+		stored.Cookies = account.Cookies
 		return nil
 	})
 }

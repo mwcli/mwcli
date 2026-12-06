@@ -9,7 +9,7 @@ mwcli recommends an OAuth 2 owner-only token where the wiki has the OAuth extens
 | Bot password | most wikis (on by default) | the grants you chose | delete it at `Special:BotPasswords` |
 | Account password | any wiki | all rights of your account | log out, or change the password |
 
-> Treat tokens, consumer secrets and bot passwords like passwords. mw stores them in the system keyring when available, or in `config.yml` when keyring storage is unavailable or `--insecure-storage` is used. For account-password logins, mw saves only the session cookies.
+> Treat tokens, consumer secrets and bot passwords like passwords. mw stores them in the system keyring when available, or in `config.yml` when keyring storage is unavailable or `--insecure-storage` is used. For account-password logins, mw saves only the session cookies, unless `--save-password` is given.
 
 Run `mw auth login` without flags to choose interactively.
 
@@ -57,7 +57,9 @@ For OAuth 1.0a, run `mw auth login --wiki <site> --oauth1 --web`. mw asks for th
 
 **Log in**: `mw auth login --wiki <site> --username Alice` reads the password from `MW_PASSWORD` or a no-echo prompt and logs in through `clientlogin`, asking the wiki to keep the session. mw stores only the session cookies.
 
-**Two-factor and other steps**: when the wiki asks for more after the password, such as the code of an authenticator app (OATHAuth) or one sent by email, mw shows the wiki's message and asks for each field. Two-factor codes are short lived and meant to be typed by a person, so this login needs a terminal. For scripts, use a bot password or an OAuth token: they need no second step.
+**Saving the password**: add `--save-password` to store the password too, in the keyring like the other credentials. When the wiki has ended the session, mw then logs in again before the command and saves the new session. mw sends the password only to the API it logged in at: on the other wikis of a farm, log in again yourself. mw warns each time it stores one: an account password gives mw all rights of the account, while a bot password limits it to the grants you choose and also logs in again by itself. `mw auth status` shows a saved password masked, as it does a bot password.
+
+**Two-factor and other steps**: when the wiki asks for more after the password, such as the code of an authenticator app (OATHAuth) or one sent by email, mw shows the wiki's message and asks for each field. Two-factor codes are short lived and meant to be typed by a person, so this login needs a terminal. For scripts, use a bot password or an OAuth token: they need no second step. With `--save-password`, logging in again after the session ends asks for the code at a prompt in the same way; without a terminal the command fails (exit 4).
 
 **LDAP domains**: on a wiki that logs in through LDAP with several domains, add `--domain NAME` to a password or bot password login. A bot password keeps its domain for the logins of later runs.
 

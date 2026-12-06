@@ -118,7 +118,7 @@ func newCmdView(f *cmdutil.Factory) *cobra.Command {
 			if isIP(name) {
 				return fmt.Errorf("%s is an IP address, which has no account; list its edits with: mw user contribs %s", name, name)
 			}
-			c, _, err := cmdutil.Client(cmd.Context(), cfg, t)
+			c, _, err := f.Client(cmd.Context(), cfg, t)
 			if err != nil {
 				return err
 			}

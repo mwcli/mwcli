@@ -42,6 +42,8 @@ type fakeWiki struct {
 	prop       string
 	lists      []url.Values
 	botLogins  int
+	// twoFactor makes every account password login ask for a code, as TwoFA's does.
+	twoFactor bool
 	// editFlags are the flags of the last edit, such as "nocreate minor".
 	editFlags string
 	created   map[string]bool
@@ -228,7 +230,7 @@ func (w *fakeWiki) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			send(map[string]any{"clientlogin": map[string]string{"status": "FAIL", "message": "Verification failed."}})
 		case p("password") != "pw" || p("logintoken") != "tok+\\":
 			send(map[string]any{"clientlogin": map[string]string{"status": "FAIL", "message": "Incorrect username or password entered."}})
-		case p("username") == "TwoFA":
+		case p("username") == "TwoFA" || w.twoFactor:
 			send(map[string]any{"clientlogin": map[string]any{"status": "UI", "message": "Enter a verification code from your authentication device.",
 				"requests": []any{map[string]any{"id": "TOTPAuthenticationRequest", "fields": map[string]any{
 					"OATHToken":   map[string]string{"type": "string", "label": "Token"},
@@ -3350,5 +3352,114 @@ func TestUserView(t *testing.T) {
 	for _, args := range [][]string{{"a|b"}, {" "}, {}, {"A", "B"}, {"Jmnote", "--web", "--json", "name"}} {
 		_, _, code = e.run("", append([]string{"user", "view", "--wiki", e.api}, args...)...)
 		assert.Equal(t, 2, code, args)
+	}
+}
+
+// --save-password stores an account password, and a session the wiki has ended
+// is logged in again with it, a two-factor code asked at a prompt.
+func TestSavePassword(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("MW_PASSWORD", "pw")
+	expire := func(user string) {
+		cfg, err := config.LoadDir(e.dir)
+		require.NoError(t, err)
+		cfg.Farm(e.host).Account(user).Cookies = map[string]string{"fakesession": "ended"}
+		require.NoError(t, cfg.Save())
+	}
+	session := func(user string) *config.Account {
+		cfg, err := config.LoadDir(e.dir)
+		require.NoError(t, err)
+		return cfg.Farm(e.host).Account(user)
+	}
+
+	_, stderr, code := e.run("", "auth", "login", "--wiki", e.api, "--username", "Jmnote", "--save-password")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "The account password is stored and gives mw all rights of Jmnote")
+	assert.NotContains(t, stderr, "asked for more than the password")
+	a := session("Jmnote")
+	assert.Equal(t, config.AuthSession, a.Auth)
+	assert.Equal(t, "pw", a.Password)
+
+	out, _, code := e.run("", "auth", "status")
+	require.Equal(t, 0, code)
+	assert.Contains(t, out, "Auth: password session, password saved")
+	assert.Contains(t, out, "Password: "+strings.Repeat("*", 32)+"\n")
+
+	// A live session is used as it is.
+	logins := len(e.wiki.domains)
+	_, stderr, code = e.run("", "page", "view", "Sandbox", "--wiki", e.api)
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, logins, len(e.wiki.domains))
+
+	// An ended one is logged in again, and the new session is saved.
+	expire("Jmnote")
+	_, stderr, code = e.run("", "page", "edit", "Sandbox", "--wiki", e.api, "--text", "again")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, logins+1, len(e.wiki.domains))
+	assert.Equal(t, "bot", session("Jmnote").Cookies["fakesession"])
+
+	assert.Equal(t, e.api, session("Jmnote").PasswordAPI)
+
+	// Another wiki of the farm shares the session but is never sent the password.
+	cfg, err := config.LoadDir(e.dir)
+	require.NoError(t, err)
+	other := e.base + "/other/api.php"
+	farm := cfg.Farm(e.host)
+	farm.Sites = append(farm.Sites, config.FarmSite{Host: "other.test", API: other})
+	require.NoError(t, cfg.Save())
+	expire("Jmnote")
+	logins = len(e.wiki.domains)
+	_, stderr, code = e.run("", "page", "view", "Sandbox", "--wiki", "other.test")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, logins, len(e.wiki.domains))
+	assert.Equal(t, "ended", session("Jmnote").Cookies["fakesession"])
+	_, stderr, code = e.run("", "page", "view", "Sandbox", "--wiki", e.api)
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, logins+1, len(e.wiki.domains))
+
+	// A saved password the wiki no longer accepts.
+	cfg, _ = config.LoadDir(e.dir)
+	cfg.Farm(e.host).Account("Jmnote").Password = "old"
+	require.NoError(t, cfg.Save())
+	expire("Jmnote")
+	_, stderr, code = e.run("", "page", "view", "Sandbox", "--wiki", e.api)
+	assert.Equal(t, 4, code)
+	assert.Contains(t, stderr, "logging in again with the saved password failed")
+	out, _, _ = e.run("", "auth", "status")
+	assert.Contains(t, out, "Failed to log in again")
+
+	// Without --save-password, nothing is logged in again.
+	_, stderr, code = e.run("", "auth", "login", "--wiki", e.api, "--username", "Jmnote")
+	require.Equal(t, 0, code, stderr)
+	assert.NotContains(t, stderr, "password is stored")
+	assert.Empty(t, session("Jmnote").Password)
+	expire("Jmnote")
+	logins = len(e.wiki.domains)
+	_, _, _ = e.run("", "page", "view", "Sandbox", "--wiki", e.api)
+	assert.Equal(t, logins, len(e.wiki.domains))
+
+	// Two-factor: logging in again asks for the code at a prompt.
+	e.wiki.twoFactor = true
+	e.interactive = true
+	_, stderr, code = e.run("123456\n", "auth", "login", "--wiki", e.api, "--username", "Jmnote", "--save-password")
+	e.interactive = false
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "when the session ends, mw asks for it again at a prompt, so scripts need a bot password")
+	expire("Jmnote")
+	_, stderr, code = e.run("", "page", "view", "Sandbox", "--wiki", e.api)
+	assert.Equal(t, 4, code)
+	assert.Contains(t, stderr, "the session for "+e.host+" has ended and the wiki asks for more than the saved password")
+	assert.Contains(t, stderr, "for scripts, use a bot password")
+	e.interactive = true
+	_, stderr, code = e.run("123456\n", "page", "view", "Sandbox", "--wiki", e.api)
+	e.interactive = false
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "The session for "+e.host+" has ended; logging in again as Jmnote\nEnter a verification code from your authentication device.\n? Token: ")
+	assert.Equal(t, "bot", session("Jmnote").Cookies["fakesession"])
+
+	for _, args := range [][]string{{"--save-password"}, {"--username", "Jmnote@mw", "--save-password"}, {"--username", "Jmnote", "--bot-password", "--save-password"}} {
+		_, stderr, code = e.run("", append([]string{"auth", "login", "--wiki", e.api}, args...)...)
+		assert.Equal(t, 2, code, args)
+		assert.Contains(t, stderr, "--save-password needs --username with an account name")
 	}
 }

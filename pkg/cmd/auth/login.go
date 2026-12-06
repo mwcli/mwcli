@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
@@ -26,6 +25,7 @@ type loginOptions struct {
 	insecureStorage bool
 	username        string
 	botPassword     bool
+	savePassword    bool
 	oauth1          bool
 	domain          string
 }
@@ -65,8 +65,10 @@ func newCmdLogin(f *cmdutil.Factory) *cobra.Command {
 			--with-token reads the token from standard input. --username logs in with a
 			password, read from MW_PASSWORD or a prompt; a name such as Alice@mybot, or
 			any name with --bot-password, is a bot password, which mw stores and uses to
-			log in again on each run, only at the site it was created for. An
-			account password is never stored, only its session. Without either, mw asks.
+			log in again on each run, only at the site it was created for. Of an
+			account password mw stores only the session, unless --save-password is
+			given: then mw also stores the password and logs in again when the wiki
+			has ended the session. Without either, mw asks.
 
 			A wiki that was not added with 'mw site add' is found and added. The first
 			login also makes its site the default; 'mw site default' changes it later.
@@ -99,6 +101,7 @@ func newCmdLogin(f *cmdutil.Factory) *cobra.Command {
 	cmd.Flags().StringVar(&opts.domain, "domain", "", "The authentication `domain` of a wiki that logs in through LDAP, with --username")
 	cmd.Flags().StringVarP(&opts.username, "username", "u", "", "Log in with this `username` and a password, or a bot password login name such as Alice@mybot")
 	cmd.Flags().BoolVar(&opts.botPassword, "bot-password", false, "Treat --username as a bot password login name, for wikis whose delimiter is not @")
+	cmd.Flags().BoolVar(&opts.savePassword, "save-password", false, "Store the account password too, to log in again when the session ends")
 	return cmd
 }
 
@@ -124,6 +127,9 @@ func loginRun(ctx context.Context, f *cmdutil.Factory, opts *loginOptions) error
 	}
 	if opts.botPassword && opts.username == "" {
 		return cmdutil.FlagErrorf("--bot-password needs --username with the bot login name")
+	}
+	if opts.savePassword && (opts.username == "" || opts.botPassword || api.IsBotName(opts.username)) {
+		return cmdutil.FlagErrorf("--save-password needs --username with an account name; a bot password is always stored")
 	}
 	cfg, err := f.Config()
 	if err != nil {
@@ -245,7 +251,7 @@ func loginRun(ctx context.Context, f *cmdutil.Factory, opts *loginOptions) error
 	} else if useToken {
 		account, user, err = tokenLogin(ctx, f, t, opts.withToken)
 	} else {
-		account, user, err = passwordLogin(ctx, f, t, opts.username, opts.botPassword || api.IsBotName(opts.username), opts.domain)
+		account, user, err = passwordLogin(ctx, f, t, opts.username, opts.botPassword || api.IsBotName(opts.username), opts.domain, opts.savePassword)
 	}
 	if err != nil {
 		return err
@@ -376,7 +382,7 @@ func oauth1Hint(err error) string {
 	return ""
 }
 
-func passwordLogin(ctx context.Context, f *cmdutil.Factory, t cmdutil.Target, username string, bot bool, domain string) (*config.Account, string, error) {
+func passwordLogin(ctx context.Context, f *cmdutil.Factory, t cmdutil.Target, username string, bot bool, domain string, save bool) (*config.Account, string, error) {
 	ios := f.IOStreams
 	var err error
 	if username == "" {
@@ -410,62 +416,26 @@ func passwordLogin(ctx context.Context, f *cmdutil.Factory, t cmdutil.Target, us
 		}
 		return &config.Account{Auth: config.AuthBotPassword, BotName: username, BotPassword: password, Domain: domain}, u.Name, nil
 	}
-	if err := c.Login(ctx, username, password, api.LoginOptions{Domain: domain, Answer: answerLogin(ctx, ios)}); err != nil {
+	asked := false
+	answer := cmdutil.LoginAnswer(ctx, ios)
+	err = c.Login(ctx, username, password, api.LoginOptions{Domain: domain, Answer: func(message string, fields []api.LoginField) (map[string]string, error) {
+		asked = true
+		return answer(message, fields)
+	}})
+	if err != nil {
 		return nil, "", err
 	}
 	u, err := c.User(ctx)
 	if err != nil {
 		return nil, "", fmt.Errorf("check login: %w", err)
 	}
-	return &config.Account{Auth: config.AuthSession, Cookies: c.Cookies()}, u.Name, nil
-}
-
-// answerLogin asks at prompts for the fields a wiki needs after the password,
-// such as a two-factor code. Without a terminal they cannot be answered.
-func answerLogin(ctx context.Context, ios *iostreams.IOStreams) func(string, []api.LoginField) (map[string]string, error) {
-	return func(message string, fields []api.LoginField) (map[string]string, error) {
-		if !ios.CanPrompt() {
-			labels := make([]string, len(fields))
-			for i, fl := range fields {
-				labels[i] = fieldLabel(fl)
-			}
-			return nil, cmdutil.FlagErrorf("the wiki asks for %s: %s\nlog in on a terminal; for scripts, use a bot password from Special:BotPasswords, which needs no second step", strings.Join(labels, ", "), message)
+	account := &config.Account{Auth: config.AuthSession, Cookies: c.Cookies()}
+	if save {
+		account.Password, account.PasswordAPI, account.Domain = password, t.API, domain
+		fmt.Fprintf(ios.ErrOut, "%s The account password is stored and gives mw all rights of %s; a bot password from Special:BotPasswords limits mw to the grants you choose\n", ios.WarningIcon(), u.Name)
+		if asked {
+			fmt.Fprintf(ios.ErrOut, "%s The wiki asked for more than the password: when the session ends, mw asks for it again at a prompt, so scripts need a bot password\n", ios.WarningIcon())
 		}
-		if message != "" {
-			fmt.Fprintln(ios.ErrOut, message)
-		}
-		answers := map[string]string{}
-		for _, fl := range fields {
-			label := "? " + fieldLabel(fl)
-			if len(fl.Options) > 0 {
-				label += " (" + strings.Join(optionKeys(fl.Options), ", ") + ")"
-			}
-			prompt := ios.PromptContext
-			if fl.Sensitive {
-				prompt = ios.PromptSecretContext
-			}
-			v, err := prompt(ctx, label+": ")
-			if err != nil {
-				return nil, err
-			}
-			answers[fl.Name] = v
-		}
-		return answers, nil
 	}
-}
-
-func fieldLabel(f api.LoginField) string {
-	if f.Label != "" {
-		return f.Label
-	}
-	return f.Name
-}
-
-func optionKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
+	return account, u.Name, nil
 }
