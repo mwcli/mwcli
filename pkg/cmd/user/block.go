@@ -54,7 +54,7 @@ func newCmdBlock(f *cmdutil.Factory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			c, ok, err := cmdutil.Client(ctx, cfg, t)
+			c, ok, err := f.Client(ctx, cfg, t)
 			if err != nil {
 				return err
 			}
@@ -129,7 +129,7 @@ func newCmdUnblock(f *cmdutil.Factory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			c, ok, err := cmdutil.Client(ctx, cfg, t)
+			c, ok, err := f.Client(ctx, cfg, t)
 			if err != nil {
 				return err
 			}

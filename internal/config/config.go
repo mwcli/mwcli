@@ -98,7 +98,11 @@ type Account struct {
 	// BotName is the login name, such as Alice@mybot.
 	BotName     string `yaml:"bot_name,omitempty"`
 	BotPassword string `yaml:"bot_password,omitempty"`
-	// Domain is the LDAP authentication domain a bot password logs in with.
+	// Password is an account password saved with --save-password, so that a
+	// session that has ended is logged in again.
+	Password string `yaml:"password,omitempty"`
+	// Domain is the LDAP authentication domain a bot password, or a saved
+	// account password, logs in with.
 	Domain string `yaml:"domain,omitempty"`
 	// ConsumerKey, ConsumerSecret, AccessToken and AccessSecret are the keys of
 	// an owner-only OAuth 1.0a consumer.
@@ -515,24 +519,25 @@ type accountSecrets struct {
 	OAuthRefreshToken string            `json:"oauth_refresh_token,omitempty"`
 	Cookies           map[string]string `json:"cookies,omitempty"`
 	BotPassword       string            `json:"bot_password,omitempty"`
+	Password          string            `json:"password,omitempty"`
 	ConsumerSecret    string            `json:"consumer_secret,omitempty"`
 	AccessToken       string            `json:"access_token,omitempty"`
 	AccessSecret      string            `json:"access_secret,omitempty"`
 }
 
 func (a *Account) secrets() accountSecrets {
-	return accountSecrets{OAuthToken: a.OAuthToken, OAuthRefreshToken: a.OAuthRefreshToken, Cookies: a.Cookies, BotPassword: a.BotPassword, ConsumerSecret: a.ConsumerSecret, AccessToken: a.AccessToken, AccessSecret: a.AccessSecret}
+	return accountSecrets{OAuthToken: a.OAuthToken, OAuthRefreshToken: a.OAuthRefreshToken, Cookies: a.Cookies, BotPassword: a.BotPassword, Password: a.Password, ConsumerSecret: a.ConsumerSecret, AccessToken: a.AccessToken, AccessSecret: a.AccessSecret}
 }
 
 func (a *Account) setSecrets(s accountSecrets) {
-	a.OAuthToken, a.OAuthRefreshToken, a.Cookies, a.BotPassword = s.OAuthToken, s.OAuthRefreshToken, s.Cookies, s.BotPassword
+	a.OAuthToken, a.OAuthRefreshToken, a.Cookies, a.BotPassword, a.Password = s.OAuthToken, s.OAuthRefreshToken, s.Cookies, s.BotPassword, s.Password
 	a.ConsumerSecret, a.AccessToken, a.AccessSecret = s.ConsumerSecret, s.AccessToken, s.AccessSecret
 }
 
 func (a *Account) clearSecrets() { a.setSecrets(accountSecrets{}) }
 
 func hasSecrets(s accountSecrets) bool {
-	return s.OAuthToken != "" || s.OAuthRefreshToken != "" || len(s.Cookies) != 0 || s.BotPassword != "" || s.ConsumerSecret != "" || s.AccessToken != "" || s.AccessSecret != ""
+	return s.OAuthToken != "" || s.OAuthRefreshToken != "" || len(s.Cookies) != 0 || s.BotPassword != "" || s.Password != "" || s.ConsumerSecret != "" || s.AccessToken != "" || s.AccessSecret != ""
 }
 
 func credentialRef(site, user string) string {

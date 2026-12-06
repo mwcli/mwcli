@@ -138,6 +138,11 @@ func printEntry(ctx context.Context, cfg *config.Config, w io.Writer, ios *iostr
 		fmt.Fprintf(w, "  - Check failed: %v\n", err)
 		return false
 	}
+	if err := cmdutil.RenewSessionIfNeeded(ctx, ios, cfg, cmdutil.Target{Name: e.host, LoginKey: e.host, API: e.api}, e.account); err != nil {
+		fmt.Fprintf(w, "  %s Failed to log in again to %s account %s (%s)\n", ios.FailureIcon(), e.host, e.user, e.source)
+		fmt.Fprintf(w, "  - Check failed: %v\n", err)
+		return false
+	}
 	c, err := cmdutil.NewClient(e.api, e.account)
 	var u *api.UserInfo
 	if err == nil {
@@ -183,6 +188,9 @@ func printEntry(ctx context.Context, cfg *config.Config, w io.Writer, ios *iostr
 	} else if e.account.Auth == config.AuthBotPassword {
 		fmt.Fprintf(w, "  - Auth: bot password %s\n", e.account.BotName)
 		fmt.Fprintf(w, "  - Password: %s\n", displayToken(e.account.BotPassword, showToken))
+	} else if e.account.Password != "" {
+		fmt.Fprintf(w, "  - Auth: password session, password saved\n")
+		fmt.Fprintf(w, "  - Password: %s\n", displayToken(e.account.Password, showToken))
 	} else {
 		fmt.Fprintf(w, "  - Auth: password session\n")
 	}

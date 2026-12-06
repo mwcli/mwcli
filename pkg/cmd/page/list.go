@@ -156,7 +156,7 @@ func newCmdList(f *cmdutil.Factory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			c, _, err := cmdutil.Client(cmd.Context(), cfg, t)
+			c, _, err := f.Client(cmd.Context(), cfg, t)
 			if err != nil {
 				return err
 			}
