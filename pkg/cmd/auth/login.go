@@ -432,7 +432,7 @@ func passwordLogin(ctx context.Context, f *cmdutil.Factory, t cmdutil.Target, us
 	account := &config.Account{Auth: config.AuthSession, Cookies: c.Cookies()}
 	if save {
 		account.Password, account.PasswordAPI, account.Domain = password, t.API, domain
-		fmt.Fprintf(ios.ErrOut, "%s The account password is stored and gives mw all rights of %s; a bot password from Special:BotPasswords limits mw to the grants you choose\n", ios.WarningIcon(), u.Name)
+		fmt.Fprintf(ios.ErrOut, "%s The saved account password gives mw all rights of %s. mw strongly recommends using a bot password instead; create one at %s and choose only the grants you need\n", ios.WarningIcon(), u.Name, t.PageURL("Special:BotPasswords"))
 		if asked {
 			fmt.Fprintf(ios.ErrOut, "%s The wiki asked for more than the password: when the session ends, mw asks for it again at a prompt, so scripts need a bot password\n", ios.WarningIcon())
 		}
