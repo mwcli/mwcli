@@ -3374,9 +3374,12 @@ func TestSavePassword(t *testing.T) {
 
 	_, stderr, code := e.run("", "auth", "login", "--wiki", e.api, "--username", "Jmnote", "--save-password")
 	require.Equal(t, 0, code, stderr)
-	assert.Contains(t, stderr, "The saved account password gives mw all rights of Jmnote. mw strongly recommends using a bot password instead")
+	assert.Contains(t, stderr, "The saved account password gives mw all rights of Jmnote.\n  mw strongly recommends using a bot password instead")
 	assert.Contains(t, stderr, "create one at "+e.base+"/w/index.php?title=Special%3ABotPasswords and choose only the grants you need")
 	assert.NotContains(t, stderr, "asked for more than the password")
+	help, _, helpCode := e.run("", "auth", "login", "--help")
+	require.Equal(t, 0, helpCode)
+	assert.Contains(t, help, "mw strongly recommends a bot password instead")
 	a := session("Jmnote")
 	assert.Equal(t, config.AuthSession, a.Auth)
 	assert.Equal(t, "pw", a.Password)
