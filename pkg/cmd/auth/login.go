@@ -101,7 +101,7 @@ func newCmdLogin(f *cmdutil.Factory) *cobra.Command {
 	cmd.Flags().StringVar(&opts.domain, "domain", "", "The authentication `domain` of a wiki that logs in through LDAP, with --username")
 	cmd.Flags().StringVarP(&opts.username, "username", "u", "", "Log in with this `username` and a password, or a bot password login name such as Alice@mybot")
 	cmd.Flags().BoolVar(&opts.botPassword, "bot-password", false, "Treat --username as a bot password login name, for wikis whose delimiter is not @")
-	cmd.Flags().BoolVar(&opts.savePassword, "save-password", false, "Store the account password too, to log in again when the session ends")
+	cmd.Flags().BoolVar(&opts.savePassword, "save-password", false, "Store the account password too, to log in again when the session ends; mw strongly recommends a bot password instead")
 	return cmd
 }
 
@@ -432,7 +432,7 @@ func passwordLogin(ctx context.Context, f *cmdutil.Factory, t cmdutil.Target, us
 	account := &config.Account{Auth: config.AuthSession, Cookies: c.Cookies()}
 	if save {
 		account.Password, account.PasswordAPI, account.Domain = password, t.API, domain
-		fmt.Fprintf(ios.ErrOut, "%s The account password is stored and gives mw all rights of %s; a bot password from Special:BotPasswords limits mw to the grants you choose\n", ios.WarningIcon(), u.Name)
+		fmt.Fprintf(ios.ErrOut, "%s The saved account password gives mw all rights of %s.\n  mw strongly recommends using a bot password instead; create one at %s and choose only the grants you need\n", ios.WarningIcon(), u.Name, t.PageURL("Special:BotPasswords"))
 		if asked {
 			fmt.Fprintf(ios.ErrOut, "%s The wiki asked for more than the password: when the session ends, mw asks for it again at a prompt, so scripts need a bot password\n", ios.WarningIcon())
 		}
