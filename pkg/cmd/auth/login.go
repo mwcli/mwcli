@@ -415,7 +415,7 @@ func passwordLogin(ctx context.Context, f *cmdutil.Factory, t cmdutil.Target, us
 		if err != nil {
 			return nil, "", fmt.Errorf("check login: %w", err)
 		}
-		return &config.Account{Auth: config.AuthBotPassword, BotName: username, BotPassword: password, Domain: domain, Cookies: c.Cookies(), SessionAPI: t.API}, u.Name, nil
+		return &config.Account{Auth: config.AuthBotPassword, BotName: username, BotPassword: password, Domain: domain, Cookies: c.Cookies(), CookiePaths: c.CookiePaths(), SessionAPI: t.API}, u.Name, nil
 	}
 	asked := false
 	answer := cmdutil.LoginAnswer(ctx, ios)
@@ -430,7 +430,7 @@ func passwordLogin(ctx context.Context, f *cmdutil.Factory, t cmdutil.Target, us
 	if err != nil {
 		return nil, "", fmt.Errorf("check login: %w", err)
 	}
-	account := &config.Account{Auth: config.AuthSession, Cookies: c.Cookies()}
+	account := &config.Account{Auth: config.AuthSession, Cookies: c.Cookies(), CookiePaths: c.CookiePaths()}
 	if save {
 		account.Password, account.PasswordAPI, account.Domain = password, t.API, domain
 		fmt.Fprintf(ios.ErrOut, "%s The saved account password gives mw all rights of %s.\n  mw strongly recommends using a bot password instead; create one at %s and choose only the grants you need\n", ios.WarningIcon(), u.Name, t.PageURL("Special:BotPasswords"))

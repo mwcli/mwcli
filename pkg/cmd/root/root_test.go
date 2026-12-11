@@ -1356,6 +1356,7 @@ func TestBotPassword(t *testing.T) {
 	assert.Equal(t, "Jmnote@mw", a.BotName)
 	assert.Equal(t, "botpw", a.BotPassword)
 	assert.Equal(t, map[string]string{"fakesession": "bot"}, a.Cookies)
+	assert.Equal(t, map[string]string{"fakesession": "/"}, a.CookiePaths)
 	assert.Equal(t, e.api, a.SessionAPI)
 
 	// Later runs use the stored session while the wiki accepts it.

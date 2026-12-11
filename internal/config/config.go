@@ -94,6 +94,9 @@ type Account struct {
 	// account's token. It is stored per wiki account, never read from env.
 	OAuthClientID string            `yaml:"oauth_client_id,omitempty"`
 	Cookies       map[string]string `yaml:"cookies,omitempty"`
+	// CookiePaths is the path the wiki set for each of Cookies, under which
+	// they are sent again.
+	CookiePaths map[string]string `yaml:"cookie_paths,omitempty"`
 	// BotName and BotPassword are a bot password from Special:BotPasswords:
 	// BotName is the login name, such as Alice@mybot.
 	BotName     string `yaml:"bot_name,omitempty"`

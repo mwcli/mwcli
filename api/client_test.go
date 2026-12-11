@@ -146,7 +146,7 @@ func TestWithBotSession(t *testing.T) {
 	defer srv.Close()
 	run := func(session map[string]string) (map[string]string, *UserInfo) {
 		var saved map[string]string
-		c, err := New(srv.URL+"/w/api.php", WithBotPassword("Alice@bot", "secret"), WithBotSession(session), OnBotLogin(func(cookies map[string]string) { saved = cookies }))
+		c, err := New(srv.URL+"/w/api.php", WithBotPassword("Alice@bot", "secret"), WithBotSession(session), OnBotLogin(func(cookies, _ map[string]string) { saved = cookies }))
 		require.NoError(t, err)
 		u, err := c.CurrentUser(context.Background())
 		require.NoError(t, err)
@@ -215,4 +215,59 @@ func TestWithCookiesSecure(t *testing.T) {
 	_, err = c.Raw(context.Background(), http.MethodGet, url.Values{"action": {"query"}, "meta": {"userinfo"}, "redirect": {"1"}})
 	require.NoError(t, err)
 	assert.Empty(t, plainCookie, "the redirect reached plain HTTP without the cookie")
+}
+
+// A session cookie the wiki set for one path is restored under that path, so a
+// redirect to another path of the same host does not carry it.
+func TestCookiePaths(t *testing.T) {
+	otherCookie := "unset"
+	var apiCookie string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		ck, _ := r.Cookie("session")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/w/other":
+			otherCookie = ""
+			if ck != nil {
+				otherCookie = ck.Value
+			}
+			_, _ = w.Write([]byte(`{}`))
+		case r.Form.Get("meta") == "tokens":
+			_, _ = w.Write([]byte(`{"query":{"tokens":{"logintoken":"t+\\"}}}`))
+		case r.Form.Get("action") == "login":
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "s1", Path: "/w/api.php"})
+			http.SetCookie(w, &http.Cookie{Name: "wide", Value: "w1", Path: "/"})
+			http.SetCookie(w, &http.Cookie{Name: "plain", Value: "p1"})
+			_, _ = w.Write([]byte(`{"login":{"result":"Success"}}`))
+		case r.Form.Get("redirect") != "":
+			http.Redirect(w, r, "/w/other", http.StatusFound)
+		default:
+			apiCookie = ""
+			if ck != nil {
+				apiCookie = ck.Value
+			}
+			_, _ = w.Write([]byte(`{"query":{"userinfo":{"id":7,"name":"Alice"}}}`))
+		}
+	}))
+	defer srv.Close()
+	api := srv.URL + "/w/api.php"
+	var cookies, paths map[string]string
+	c, err := New(api, WithBotPassword("Alice@bot", "secret"), OnBotLogin(func(ck, p map[string]string) { cookies, paths = ck, p }))
+	require.NoError(t, err)
+	_, err = c.CurrentUser(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"session": "s1", "wide": "w1", "plain": "p1"}, cookies)
+	assert.Equal(t, map[string]string{"session": "/w/api.php", "wide": "/", "plain": "/w"}, paths)
+
+	c, err = New(api, WithBotPassword("Alice@bot", "secret"), WithBotSession(cookies), WithCookiePaths(paths))
+	require.NoError(t, err)
+	_, err = c.CurrentUser(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "s1", apiCookie)
+	assert.Equal(t, paths, c.CookiePaths())
+
+	_, err = c.Raw(context.Background(), http.MethodGet, url.Values{"action": {"query"}, "redirect": {"1"}})
+	require.NoError(t, err)
+	assert.Empty(t, otherCookie, "the redirect to another path carried the session")
 }
