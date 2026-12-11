@@ -161,8 +161,9 @@ func New(apiURL string, opts ...Option) (*Client, error) {
 
 // apiJar adds stored session cookies to those of its jar for a request to the
 // API's own URL alone. A cookie of the same name the wiki has set since is
-// sent instead. When the wiki deletes a cookie of a stored name, the stored
-// session has ended: none of it is sent again, and the client logs in.
+// sent instead. When the wiki deletes a cookie of a stored name that would be
+// sent to the API URL, the stored session has ended: none of it is sent
+// again, and the client logs in.
 type apiJar struct {
 	http.CookieJar
 	api     *url.URL
@@ -191,19 +192,38 @@ func (j *apiJar) Cookies(u *url.URL) []*http.Cookie {
 }
 
 func (j *apiJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
-	if strings.EqualFold(u.Hostname(), j.api.Hostname()) {
-		now := time.Now()
-		j.mu.Lock()
-		for _, ck := range cookies {
-			_, stored := j.cookies[ck.Name]
-			deleted := ck.MaxAge < 0 || ck.MaxAge == 0 && !ck.Expires.IsZero() && !ck.Expires.After(now)
-			if stored && deleted {
-				j.cookies, j.ended = nil, true
-			}
+	now := time.Now()
+	j.mu.Lock()
+	for _, ck := range cookies {
+		_, stored := j.cookies[ck.Name]
+		deleted := ck.MaxAge < 0 || ck.MaxAge == 0 && !ck.Expires.IsZero() && !ck.Expires.After(now)
+		if stored && deleted && j.reaches(u, ck) {
+			j.cookies, j.ended = nil, true
 		}
-		j.mu.Unlock()
 	}
+	j.mu.Unlock()
 	j.CookieJar.SetCookies(u, cookies)
+}
+
+// reaches reports whether a cookie like ck, set by a response from u, would be
+// sent with a request to the API URL: an empty jar takes a copy of ck without
+// its expiry and is asked for it there, so that its own rules of domain, path
+// and Secure decide. A deletion elsewhere, such as of an old cookie of the
+// same name under another path, leaves the stored session.
+func (j *apiJar) reaches(u *url.URL, ck *http.Cookie) bool {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return true
+	}
+	live := *ck
+	live.MaxAge, live.Expires = 0, time.Time{}
+	jar.SetCookies(u, []*http.Cookie{&live})
+	for _, got := range jar.Cookies(j.api) {
+		if got.Name == ck.Name {
+			return true
+		}
+	}
+	return false
 }
 
 // sessionEnded reports whether the wiki deleted a cookie of the stored bot

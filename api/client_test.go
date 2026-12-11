@@ -369,9 +369,22 @@ func TestBotSessionNotOverHTTP(t *testing.T) {
 // A wiki that deletes the stored session cookie, in the answer to the check
 // or later, ends the stored session even while it answers as logged in: the
 // deleted value is not sent again, and the client logs in before the next
-// request.
+// request. A deletion that does not reach api.php, such as under another
+// path, leaves the stored session in use.
 func TestBotSessionDeleted(t *testing.T) {
-	for _, deleteAt := range []int{1, 2} {
+	for _, c := range []struct {
+		name     string
+		deleteAt int
+		path     string
+		want     []string
+		logins   int
+	}{
+		{"check", 1, "/", []string{"old", "new", "new", "new"}, 1},
+		{"later", 2, "/", []string{"old", "old", "new", "new"}, 1},
+		{"api path", 1, "/w/api.php", []string{"old", "new", "new", "new"}, 1},
+		{"other path at check", 1, "/legacy", []string{"old", "old", "old", "old"}, 0},
+		{"other path later", 2, "/legacy", []string{"old", "old", "old", "old"}, 0},
+	} {
 		var logins, apiRequests int
 		var sent []string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -391,26 +404,26 @@ func TestBotSessionDeleted(t *testing.T) {
 			default:
 				apiRequests++
 				sent = append(sent, value)
-				if value == "old" && apiRequests == deleteAt {
-					http.SetCookie(w, &http.Cookie{Name: "session", Value: "", Path: "/", MaxAge: -1})
+				if value == "old" && apiRequests == c.deleteAt {
+					http.SetCookie(w, &http.Cookie{Name: "session", Value: "", Path: c.path, MaxAge: -1})
 				}
 				_, _ = w.Write([]byte(`{"query":{"userinfo":{"id":7,"name":"Alice"}}}`))
 			}
 		}))
 		var saved map[string]string
-		c, err := New(srv.URL+"/w/api.php", WithBotPassword("Alice@bot", "secret"), WithBotSession(map[string]string{"session": "old"}), OnBotLogin(func(ck map[string]string) { saved = ck }))
+		cl, err := New(srv.URL+"/w/api.php", WithBotPassword("Alice@bot", "secret"), WithBotSession(map[string]string{"session": "old"}), OnBotLogin(func(ck map[string]string) { saved = ck }))
 		require.NoError(t, err)
 		for range 3 {
-			_, err = c.CurrentUser(context.Background())
+			_, err = cl.CurrentUser(context.Background())
 			require.NoError(t, err)
 		}
-		want := []string{"old", "new", "new", "new"}
-		if deleteAt == 2 {
-			want = []string{"old", "old", "new", "new"}
+		assert.Equal(t, c.want, sent, c.name)
+		assert.Equal(t, c.logins, logins, c.name)
+		if c.logins > 0 {
+			assert.Equal(t, map[string]string{"session": "new"}, saved, c.name)
+		} else {
+			assert.Nil(t, saved, c.name)
 		}
-		assert.Equal(t, want, sent, deleteAt)
-		assert.Equal(t, 1, logins, deleteAt)
-		assert.Equal(t, map[string]string{"session": "new"}, saved, deleteAt)
 		srv.Close()
 	}
 }
