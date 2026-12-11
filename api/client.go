@@ -45,7 +45,7 @@ type Client struct {
 	// by name and path, as the jar does not return paths.
 	restore, restorePaths map[string]string
 	setMu                 sync.Mutex
-	set                   map[cookieKey]string
+	set                   map[cookieKey]setCookie
 	// maxlag is sent with each request; onMaxlag hears of each wait, and
 	// sleep waits, which tests replace.
 	maxlag   int
@@ -184,7 +184,7 @@ func (c *Client) resetJar() error {
 		return err
 	}
 	c.setMu.Lock()
-	c.set = map[cookieKey]string{}
+	c.set = map[cookieKey]setCookie{}
 	c.setMu.Unlock()
 	c.http.Jar = &pathJar{Jar: jar, c: c}
 	return nil
@@ -193,6 +193,13 @@ func (c *Client) resetJar() error {
 // cookieKey names a cookie as the jar keeps it apart from others for one
 // host: two cookies of the same name with different paths are two cookies.
 type cookieKey struct{ name, path string }
+
+// setCookie is the value of a recorded cookie and when it expires, zero for a
+// cookie of the session.
+type setCookie struct {
+	value   string
+	expires time.Time
+}
 
 // pathJar is a cookie jar that records each cookie set for the API host with
 // its path, which the jar does not return, so that a stored session is
@@ -211,10 +218,30 @@ func (j *pathJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 			if !strings.HasPrefix(p, "/") {
 				p = defaultCookiePath(u.Path)
 			}
-			j.c.set[cookieKey{ck.Name, p}] = ck.Value
+			expires, removed := cookieExpiry(ck, time.Now())
+			if removed {
+				delete(j.c.set, cookieKey{ck.Name, p})
+			} else {
+				j.c.set[cookieKey{ck.Name, p}] = setCookie{ck.Value, expires}
+			}
 		}
 	}
 	j.Jar.SetCookies(u, cookies)
+}
+
+// cookieExpiry returns when ck expires, zero for a cookie of the session, and
+// whether it tells the jar to delete the cookie now: a Max-Age of 0 or less
+// or, without Max-Age, an Expires in the past.
+func cookieExpiry(ck *http.Cookie, now time.Time) (time.Time, bool) {
+	switch {
+	case ck.MaxAge > 0:
+		return now.Add(time.Duration(ck.MaxAge) * time.Second), false
+	case ck.MaxAge < 0:
+		return time.Time{}, true
+	case ck.Expires.IsZero():
+		return time.Time{}, false
+	}
+	return ck.Expires, !ck.Expires.After(now)
 }
 
 // cookiePathMatch reports whether a cookie of path p is sent with a request
@@ -272,12 +299,16 @@ func (c *Client) CookiePaths() map[string]string {
 }
 
 // session returns the cookies the jar sends with a request to api.php, one of
-// each name, and the path of each, taken from the same cookie. Of two cookies
-// of one name, the jar sends the one of the longer path first, as the wiki
-// reads it, and that one is kept.
+// each name, and the path of each, taken from a live cookie of the same name
+// and value. Of two cookies of one name, the jar sends the one of the longer
+// path first, as the wiki reads it, and that value is kept. When cookies of
+// that name and value live under several paths that api.php is in, the
+// shortest is kept, so that the restored cookie still reaches the other paths
+// it did, such as rest.php beside api.php.
 func (c *Client) session() (cookies, paths map[string]string) {
 	cookies, paths = map[string]string{}, map[string]string{}
 	sent := c.http.Jar.Cookies(c.url)
+	now := time.Now()
 	c.setMu.Lock()
 	defer c.setMu.Unlock()
 	for _, ck := range sent {
@@ -287,7 +318,8 @@ func (c *Client) session() (cookies, paths map[string]string) {
 		cookies[ck.Name] = ck.Value
 		best := ""
 		for k, v := range c.set {
-			if k.name == ck.Name && v == ck.Value && cookiePathMatch(c.url.Path, k.path) && len(k.path) > len(best) {
+			live := v.expires.IsZero() || v.expires.After(now)
+			if k.name == ck.Name && v.value == ck.Value && live && cookiePathMatch(c.url.Path, k.path) && (best == "" || len(k.path) < len(best)) {
 				best = k.path
 			}
 		}

@@ -322,3 +322,76 @@ func TestCookiePathsSameName(t *testing.T) {
 		srv.Close()
 	}
 }
+
+// A cookie the wiki deleted gives no path to a live cookie of the same name
+// and value: after /w/api.php's copy is deleted, the one of /w is stored and
+// still reaches rest.php. Of two live copies, the shorter path is kept.
+func TestCookiePathsRemoved(t *testing.T) {
+	for name, remove := range map[string]*http.Cookie{
+		"max-age": {Name: "session", Value: "x", Path: "/w/api.php", MaxAge: -1},
+		"expires": {Name: "session", Value: "x", Path: "/w/api.php", Expires: time.Unix(1, 0)},
+		"none":    nil,
+	} {
+		restCookie := "unset"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/w/rest.php":
+				restCookie = ""
+				if ck, err := r.Cookie("session"); err == nil {
+					restCookie = ck.Value
+				}
+				_, _ = w.Write([]byte(`{}`))
+			case r.Form.Get("meta") == "tokens":
+				_, _ = w.Write([]byte(`{"query":{"tokens":{"logintoken":"t+\\"}}}`))
+			case r.Form.Get("action") == "login":
+				http.SetCookie(w, &http.Cookie{Name: "session", Value: "x", Path: "/w"})
+				http.SetCookie(w, &http.Cookie{Name: "session", Value: "x", Path: "/w/api.php"})
+				_, _ = w.Write([]byte(`{"login":{"result":"Success"}}`))
+			case r.Form.Get("redirect") != "":
+				http.Redirect(w, r, "/w/rest.php", http.StatusFound)
+			default:
+				if remove != nil {
+					http.SetCookie(w, remove)
+				}
+				_, _ = w.Write([]byte(`{"query":{"userinfo":{"id":7,"name":"Alice"}}}`))
+			}
+		}))
+		api := srv.URL + "/w/api.php"
+		c, err := New(api, WithBotPassword("Alice@bot", "secret"))
+		require.NoError(t, err)
+		_, err = c.CurrentUser(context.Background())
+		require.NoError(t, err)
+		cookies, paths := c.Cookies(), c.CookiePaths()
+		assert.Equal(t, map[string]string{"session": "x"}, cookies, name)
+		assert.Equal(t, map[string]string{"session": "/w"}, paths, name)
+
+		c, err = New(api, WithCookies(cookies), WithCookiePaths(paths))
+		require.NoError(t, err)
+		_, err = c.Raw(context.Background(), http.MethodGet, url.Values{"action": {"query"}, "redirect": {"1"}})
+		require.NoError(t, err)
+		assert.Equal(t, "x", restCookie, name)
+		srv.Close()
+	}
+}
+
+func TestCookieExpiry(t *testing.T) {
+	now := time.Unix(1000, 0)
+	for _, c := range []struct {
+		ck      http.Cookie
+		expires time.Time
+		removed bool
+	}{
+		{http.Cookie{}, time.Time{}, false},
+		{http.Cookie{MaxAge: 60}, now.Add(time.Minute), false},
+		{http.Cookie{MaxAge: -1}, time.Time{}, true},
+		{http.Cookie{MaxAge: 60, Expires: time.Unix(1, 0)}, now.Add(time.Minute), false},
+		{http.Cookie{Expires: time.Unix(2000, 0)}, time.Unix(2000, 0), false},
+		{http.Cookie{Expires: time.Unix(1, 0)}, time.Unix(1, 0), true},
+	} {
+		expires, removed := cookieExpiry(&c.ck, now)
+		assert.Equal(t, c.expires, expires, c.ck)
+		assert.Equal(t, c.removed, removed, c.ck)
+	}
+}
