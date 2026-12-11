@@ -3,8 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,4 +167,52 @@ func TestWithBotSession(t *testing.T) {
 	saved, _ = run(nil)
 	assert.Equal(t, 2, logins)
 	assert.Equal(t, map[string]string{"session": "new"}, saved)
+}
+
+// Restored session cookies of an HTTPS API are never sent over plain HTTP,
+// such as after a redirect to an http:// URL of the same host. The wiki is
+// example.com, which the test servers' certificate names: the jar treats a
+// loopback address as secure, so 127.0.0.1 would not show the difference.
+func TestWithCookiesSecure(t *testing.T) {
+	plainCookie := "unset"
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plainCookie = ""
+		if ck, err := r.Cookie("session"); err == nil {
+			plainCookie = ck.Value
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"query":{"userinfo":{"id":0,"name":"1.2.3.4","anon":true}}}`))
+	}))
+	defer plain.Close()
+	var tlsCookie string
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ck, err := r.Cookie("session"); err == nil {
+			tlsCookie = ck.Value
+		}
+		if r.URL.Query().Get("redirect") != "" {
+			http.Redirect(w, r, "http://example.com/w/api.php?"+r.URL.RawQuery, http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"query":{"userinfo":{"id":7,"name":"Alice"}}}`))
+	}))
+	defer secure.Close()
+	tr := secure.Client().Transport.(*http.Transport).Clone()
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		target := plain.Listener.Addr().String()
+		if strings.HasSuffix(addr, ":443") {
+			target = secure.Listener.Addr().String()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, target)
+	}
+	c, err := New("https://example.com/w/api.php", WithCookies(map[string]string{"session": "abc"}))
+	require.NoError(t, err)
+	c.http.Transport = tr
+	_, err = c.CurrentUser(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "abc", tlsCookie)
+
+	_, err = c.Raw(context.Background(), http.MethodGet, url.Values{"action": {"query"}, "meta": {"userinfo"}, "redirect": {"1"}})
+	require.NoError(t, err)
+	assert.Empty(t, plainCookie, "the redirect reached plain HTTP without the cookie")
 }

@@ -244,7 +244,8 @@ func (f *Factory) Client(ctx context.Context, cfg *config.Config, t Target) (*ap
 // saveBotSession stores the session of a bot password login, so that the next
 // run uses it instead of logging in again. When another mw command has changed
 // config.yml since this one read it, the session is stored only while the
-// account there still has the same bot password.
+// account there still has the same bot password and no session of another
+// api.php of the farm.
 func saveBotSession(cfg *config.Config, t Target, account *config.Account, cookies map[string]string) {
 	before := *account
 	account.Cookies, account.SessionAPI = cookies, t.API
@@ -257,7 +258,8 @@ func saveBotSession(cfg *config.Config, t Target, account *config.Account, cooki
 	}
 	err = config.Update(cfg.Dir, func(c *config.Config) error {
 		stored := c.Farm(loginKey(t)).Account(account.Username)
-		if stored == nil || stored.Auth != before.Auth || stored.BotName != before.BotName || stored.BotPassword != before.BotPassword {
+		if stored == nil || stored.Auth != before.Auth || stored.BotName != before.BotName || stored.BotPassword != before.BotPassword ||
+			(stored.SessionAPI != "" && stored.SessionAPI != t.API) {
 			return config.ErrChanged
 		}
 		stored.Cookies, stored.SessionAPI = account.Cookies, account.SessionAPI

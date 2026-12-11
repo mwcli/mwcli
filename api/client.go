@@ -94,12 +94,15 @@ func WithLoginDomain(domain string) Option {
 }
 
 // WithCookies sends session cookies, such as those Cookies returned after a
-// password login.
+// password login. Only names and values are stored, so the cookies are
+// restored as narrowly as the API allows: for its host alone, under the path
+// of api.php, and only over HTTPS when the API is HTTPS, so that a redirect to
+// plain HTTP never carries them.
 func WithCookies(cookies map[string]string) Option {
 	return func(c *Client) {
 		var list []*http.Cookie
 		for name, value := range cookies {
-			list = append(list, &http.Cookie{Name: name, Value: value})
+			list = append(list, &http.Cookie{Name: name, Value: value, Secure: c.url.Scheme == "https"})
 		}
 		c.http.Jar.SetCookies(c.url, list)
 	}
