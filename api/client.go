@@ -35,6 +35,10 @@ type Client struct {
 	botState             int // 0 not tried, 1 logging in, 2 done
 	botErr               error
 	loginDomain          string
+	// botSession says the jar holds the cookies of an earlier bot password
+	// login, tried before logging in again; onBotLogin hears of each login.
+	botSession bool
+	onBotLogin func(cookies map[string]string)
 	// maxlag is sent with each request; onMaxlag hears of each wait, and
 	// sleep waits, which tests replace.
 	maxlag   int
@@ -63,6 +67,24 @@ func WithOAuth1(keys OAuth1) Option {
 // the first request. name is the login name, such as Alice@mybot.
 func WithBotPassword(name, password string) Option {
 	return func(c *Client) { c.botName, c.botPassword = name, password }
+}
+
+// WithBotSession sends the session cookies of an earlier bot password login,
+// such as those OnBotLogin gave. With WithBotPassword, the client logs in again
+// only when the wiki no longer accepts them.
+func WithBotSession(cookies map[string]string) Option {
+	return func(c *Client) {
+		if len(cookies) > 0 {
+			WithCookies(cookies)(c)
+			c.botSession = true
+		}
+	}
+}
+
+// OnBotLogin calls f after each bot password login with the cookies of the new
+// session, such as to store them for WithBotSession.
+func OnBotLogin(f func(cookies map[string]string)) Option {
+	return func(c *Client) { c.onBotLogin = f }
 }
 
 // WithLoginDomain sets the authentication domain of the bot password login,
@@ -182,14 +204,8 @@ func (e *APIError) Error() string { return "MediaWiki API error " + e.Code + ": 
 // Raw sends params with method and returns the response body. A non-2xx status
 // is an *HTTPError; API errors in the body are not checked.
 func (c *Client) Raw(ctx context.Context, method string, params url.Values) ([]byte, error) {
-	if c.botName != "" && c.botState == 0 {
-		// A bot password session is short lived, so each run logs in afresh.
-		c.botState = 1
-		c.botErr = c.BotLogin(ctx, c.botName, c.botPassword, c.loginDomain)
-		c.botState = 2
-	}
-	if c.botErr != nil {
-		return nil, c.botErr
+	if err := c.ensureLogin(ctx); err != nil {
+		return nil, err
 	}
 	if c.maxlag > 0 && !params.Has("maxlag") {
 		p := url.Values{}
@@ -1200,6 +1216,35 @@ func (c *Client) namespaceNames(ctx context.Context) (map[int][]string, error) {
 		all[a.ID] = append(all[a.ID], a.Alias)
 	}
 	return all, nil
+}
+
+// ensureLogin logs in with a bot password before the first request. A stored
+// bot session the wiki still accepts is used instead; one it has ended is
+// dropped before logging in again.
+func (c *Client) ensureLogin(ctx context.Context) error {
+	if c.botName == "" || c.botState != 0 {
+		return c.botErr
+	}
+	c.botState = 1
+	defer func() { c.botState = 2 }()
+	if c.botSession {
+		_, err := c.User(ctx)
+		if !errors.Is(err, ErrNotLoggedIn) {
+			c.botErr = err
+			return err
+		}
+		jar, err := cookiejar.New(nil)
+		if err != nil {
+			c.botErr = err
+			return err
+		}
+		c.http.Jar = jar
+	}
+	c.botErr = c.BotLogin(ctx, c.botName, c.botPassword, c.loginDomain)
+	if c.botErr == nil && c.onBotLogin != nil {
+		c.onBotLogin(c.Cookies())
+	}
+	return c.botErr
 }
 
 // IsBotName reports whether name looks like the login name of a bot password,

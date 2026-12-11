@@ -113,3 +113,55 @@ func TestContextCancels(t *testing.T) {
 	_, err = c.SiteInfo(ctx)
 	assert.ErrorIs(t, err, context.Canceled)
 }
+
+// WithBotSession uses the stored session of a bot password while the wiki
+// accepts it; a session it has ended is dropped and replaced by a new login,
+// whose cookies OnBotLogin hears of.
+func TestWithBotSession(t *testing.T) {
+	var logins int
+	var loginCookie string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		ck, _ := r.Cookie("session")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Form.Get("meta") == "tokens":
+			_, _ = w.Write([]byte(`{"query":{"tokens":{"logintoken":"t+\\"}}}`))
+		case r.Form.Get("action") == "login":
+			logins++
+			if ck != nil {
+				loginCookie = ck.Value
+			}
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "new", Path: "/"})
+			_, _ = w.Write([]byte(`{"login":{"result":"Success"}}`))
+		case ck != nil && (ck.Value == "live" || ck.Value == "new"):
+			_, _ = w.Write([]byte(`{"query":{"userinfo":{"id":7,"name":"Alice"}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"query":{"userinfo":{"id":0,"name":"1.2.3.4","anon":true}}}`))
+		}
+	}))
+	defer srv.Close()
+	run := func(session map[string]string) (map[string]string, *UserInfo) {
+		var saved map[string]string
+		c, err := New(srv.URL+"/w/api.php", WithBotPassword("Alice@bot", "secret"), WithBotSession(session), OnBotLogin(func(cookies map[string]string) { saved = cookies }))
+		require.NoError(t, err)
+		u, err := c.CurrentUser(context.Background())
+		require.NoError(t, err)
+		return saved, u
+	}
+
+	saved, u := run(map[string]string{"session": "live"})
+	assert.Equal(t, "Alice", u.Name)
+	assert.Zero(t, logins)
+	assert.Nil(t, saved)
+
+	saved, u = run(map[string]string{"session": "ended"})
+	assert.Equal(t, "Alice", u.Name)
+	assert.Equal(t, 1, logins)
+	assert.Empty(t, loginCookie, "the ended session is not sent with the login")
+	assert.Equal(t, map[string]string{"session": "new"}, saved)
+
+	saved, _ = run(nil)
+	assert.Equal(t, 2, logins)
+	assert.Equal(t, map[string]string{"session": "new"}, saved)
+}

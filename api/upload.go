@@ -238,16 +238,6 @@ func warningText(raw json.RawMessage) string {
 	return ""
 }
 
-// ensureLogin logs in with a bot password before the first request.
-func (c *Client) ensureLogin(ctx context.Context) error {
-	if c.botName != "" && c.botState == 0 {
-		c.botState = 1
-		c.botErr = c.BotLogin(ctx, c.botName, c.botPassword, c.loginDomain)
-		c.botState = 2
-	}
-	return c.botErr
-}
-
 // multipart POSTs params with n bytes of r as the file field and returns the
 // response body. An API error is returned in the body, not as an error. The
 // body is streamed with its Content-Length, as some servers in front of PHP

@@ -229,8 +229,43 @@ func (f *Factory) Client(ctx context.Context, cfg *config.Config, t Target) (*ap
 			return nil, false, err
 		}
 	}
-	c, err := NewClient(t.API, src.Account)
+	opts := ClientOptions(src.Account)
+	// The session of a bot password is kept for one api.php of the farm, the
+	// one it was made at, so that the wikis of a farm do not replace it in turn.
+	if ok && !src.FromEnv && src.Account.Auth == config.AuthBotPassword && (src.Account.SessionAPI == "" || src.Account.SessionAPI == t.API) {
+		opts = append(opts, api.OnBotLogin(func(cookies map[string]string) {
+			saveBotSession(cfg, t, src.Account, cookies)
+		}))
+	}
+	c, err := newClient(t.API, src.Account, opts)
 	return c, ok, err
+}
+
+// saveBotSession stores the session of a bot password login, so that the next
+// run uses it instead of logging in again. When another mw command has changed
+// config.yml since this one read it, the session is stored only while the
+// account there still has the same bot password.
+func saveBotSession(cfg *config.Config, t Target, account *config.Account, cookies map[string]string) {
+	before := *account
+	account.Cookies, account.SessionAPI = cookies, t.API
+	err := cfg.Save()
+	if !errors.Is(err, config.ErrChanged) {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not save the bot password session for %s: %v; mw will log in again next time\n", t.Name, err)
+		}
+		return
+	}
+	err = config.Update(cfg.Dir, func(c *config.Config) error {
+		stored := c.Farm(loginKey(t)).Account(account.Username)
+		if stored == nil || stored.Auth != before.Auth || stored.BotName != before.BotName || stored.BotPassword != before.BotPassword {
+			return config.ErrChanged
+		}
+		stored.Cookies, stored.SessionAPI = account.Cookies, account.SessionAPI
+		return nil
+	})
+	if err != nil && !errors.Is(err, config.ErrChanged) {
+		fmt.Fprintf(os.Stderr, "warning: could not save the bot password session for %s: %v; mw will log in again next time\n", t.Name, err)
+	}
 }
 
 // RefreshOAuth2IfNeeded renews an OAuth 2 token when it expires within one
@@ -466,7 +501,16 @@ func loginKey(t Target) string {
 // NewClient returns an API client for apiURL with mw's User-Agent,
 // authenticated with account when it is not nil.
 func NewClient(apiURL string, account *config.Account) (*api.Client, error) {
-	return api.New(apiURL, ClientOptions(account)...)
+	return newClient(apiURL, account, ClientOptions(account))
+}
+
+// newClient adds to opts the stored session of a bot password, when it is the
+// session of apiURL.
+func newClient(apiURL string, account *config.Account, opts []api.Option) (*api.Client, error) {
+	if account != nil && account.Auth == config.AuthBotPassword && account.SessionAPI == apiURL {
+		opts = append(opts, api.WithBotSession(account.Cookies))
+	}
+	return api.New(apiURL, opts...)
 }
 
 // ClientOptions turns a stored account into the options of an API client.
