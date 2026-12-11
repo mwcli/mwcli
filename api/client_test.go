@@ -395,3 +395,69 @@ func TestCookieExpiry(t *testing.T) {
 		assert.Equal(t, c.removed, removed, c.ck)
 	}
 }
+
+// A cookie the jar refuses, such as one for another Domain, gives no path: the
+// API's session stays under /w/api.php, and a deletion the jar refuses leaves
+// the path of the live cookie.
+func TestCookiePathsRejected(t *testing.T) {
+	foreign := &http.Cookie{Name: "session", Value: "x", Domain: "other.example", Path: "/"}
+	apiOnly := &http.Cookie{Name: "session", Value: "x", Path: "/w/api.php"}
+	for _, c := range []struct {
+		name          string
+		login, later  []*http.Cookie
+		path          string
+		otherHasValue bool
+	}{
+		{"foreign after", []*http.Cookie{apiOnly, foreign}, nil, "/w/api.php", false},
+		{"foreign before", []*http.Cookie{foreign, apiOnly}, nil, "/w/api.php", false},
+		{"foreign deletion", []*http.Cookie{{Name: "session", Value: "x", Path: "/w"}},
+			[]*http.Cookie{{Name: "session", Value: "x", Domain: "other.example", Path: "/w", MaxAge: -1}}, "/w", true},
+	} {
+		otherCookie := "unset"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/w/other":
+				otherCookie = ""
+				if ck, err := r.Cookie("session"); err == nil {
+					otherCookie = ck.Value
+				}
+				_, _ = w.Write([]byte(`{}`))
+			case r.Form.Get("meta") == "tokens":
+				_, _ = w.Write([]byte(`{"query":{"tokens":{"logintoken":"t+\\"}}}`))
+			case r.Form.Get("action") == "login":
+				for _, ck := range c.login {
+					http.SetCookie(w, ck)
+				}
+				_, _ = w.Write([]byte(`{"login":{"result":"Success"}}`))
+			case r.Form.Get("redirect") != "":
+				http.Redirect(w, r, "/w/other", http.StatusFound)
+			default:
+				for _, ck := range c.later {
+					http.SetCookie(w, ck)
+				}
+				_, _ = w.Write([]byte(`{"query":{"userinfo":{"id":7,"name":"Alice"}}}`))
+			}
+		}))
+		api := srv.URL + "/w/api.php"
+		c0, err := New(api, WithBotPassword("Alice@bot", "secret"))
+		require.NoError(t, err)
+		_, err = c0.CurrentUser(context.Background())
+		require.NoError(t, err)
+		cookies, paths := c0.Cookies(), c0.CookiePaths()
+		assert.Equal(t, map[string]string{"session": "x"}, cookies, c.name)
+		assert.Equal(t, map[string]string{"session": c.path}, paths, c.name)
+
+		c1, err := New(api, WithCookies(cookies), WithCookiePaths(paths))
+		require.NoError(t, err)
+		_, err = c1.Raw(context.Background(), http.MethodGet, url.Values{"action": {"query"}, "redirect": {"1"}})
+		require.NoError(t, err)
+		if c.otherHasValue {
+			assert.Equal(t, "x", otherCookie, c.name)
+		} else {
+			assert.Empty(t, otherCookie, c.name)
+		}
+		srv.Close()
+	}
+}

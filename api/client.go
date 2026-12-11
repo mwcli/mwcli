@@ -218,6 +218,9 @@ func (j *pathJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 			if !strings.HasPrefix(p, "/") {
 				p = defaultCookiePath(u.Path)
 			}
+			if !cookieAccepted(u, ck, p) {
+				continue
+			}
 			expires, removed := cookieExpiry(ck, time.Now())
 			if removed {
 				delete(j.c.set, cookieKey{ck.Name, p})
@@ -227,6 +230,30 @@ func (j *pathJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 		}
 	}
 	j.Jar.SetCookies(u, cookies)
+}
+
+// cookieAccepted reports whether a jar takes ck, set by a response from u,
+// such as not for a Domain other than u's host: an empty jar is given a live
+// copy of ck alone and asked for it at its path, so that a deletion is
+// checked as well and no other cookie answers for it.
+func cookieAccepted(u *url.URL, ck *http.Cookie, path string) bool {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return false
+	}
+	live := *ck
+	live.MaxAge, live.Expires = 0, time.Time{}
+	jar.SetCookies(u, []*http.Cookie{&live})
+	scheme := u.Scheme
+	if live.Secure {
+		scheme = "https"
+	}
+	for _, got := range jar.Cookies(&url.URL{Scheme: scheme, Host: u.Host, Path: path}) {
+		if got.Name == ck.Name {
+			return true
+		}
+	}
+	return false
 }
 
 // cookieExpiry returns when ck expires, zero for a cookie of the session, and
