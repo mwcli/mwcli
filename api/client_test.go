@@ -271,3 +271,54 @@ func TestCookiePaths(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, otherCookie, "the redirect to another path carried the session")
 }
+
+// Of cookies of one name with different paths, the one sent with api.php is
+// stored with its own path, whatever order the wiki set them in.
+func TestCookiePathsSameName(t *testing.T) {
+	for _, order := range [][]*http.Cookie{
+		{{Name: "session", Value: "api", Path: "/w/api.php"}, {Name: "session", Value: "other", Path: "/w/other"}},
+		{{Name: "session", Value: "other", Path: "/w/other"}, {Name: "session", Value: "api", Path: "/w/api.php"}},
+		{{Name: "session", Value: "api", Path: "/w/api.php"}, {Name: "session", Value: "wide", Path: "/"}},
+		{{Name: "session", Value: "wide", Path: "/"}, {Name: "session", Value: "api", Path: "/w/api.php"}},
+	} {
+		otherCookie := "unset"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/w/other":
+				otherCookie = ""
+				if ck, err := r.Cookie("session"); err == nil {
+					otherCookie = ck.Value
+				}
+				_, _ = w.Write([]byte(`{}`))
+			case r.Form.Get("meta") == "tokens":
+				_, _ = w.Write([]byte(`{"query":{"tokens":{"logintoken":"t+\\"}}}`))
+			case r.Form.Get("action") == "login":
+				for _, ck := range order {
+					http.SetCookie(w, ck)
+				}
+				_, _ = w.Write([]byte(`{"login":{"result":"Success"}}`))
+			case r.Form.Get("redirect") != "":
+				http.Redirect(w, r, "/w/other", http.StatusFound)
+			default:
+				_, _ = w.Write([]byte(`{"query":{"userinfo":{"id":7,"name":"Alice"}}}`))
+			}
+		}))
+		api := srv.URL + "/w/api.php"
+		var cookies, paths map[string]string
+		c, err := New(api, WithBotPassword("Alice@bot", "secret"), OnBotLogin(func(ck, p map[string]string) { cookies, paths = ck, p }))
+		require.NoError(t, err)
+		_, err = c.CurrentUser(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"session": "api"}, cookies, order)
+		assert.Equal(t, map[string]string{"session": "/w/api.php"}, paths, order)
+
+		c, err = New(api, WithCookies(cookies), WithCookiePaths(paths))
+		require.NoError(t, err)
+		_, err = c.Raw(context.Background(), http.MethodGet, url.Values{"action": {"query"}, "redirect": {"1"}})
+		require.NoError(t, err)
+		assert.Empty(t, otherCookie, "the redirect to another path carried the API session")
+		srv.Close()
+	}
+}

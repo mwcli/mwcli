@@ -41,10 +41,11 @@ type Client struct {
 	botSession bool
 	onBotLogin func(cookies, paths map[string]string)
 	// restore and restorePaths are the stored session cookies New puts in the
-	// jar; paths records the Path of each cookie the jar took for the API host.
+	// jar; set records the value of each cookie the jar took for the API host,
+	// by name and path, as the jar does not return paths.
 	restore, restorePaths map[string]string
-	pathsMu               sync.Mutex
-	paths                 map[string]string
+	setMu                 sync.Mutex
+	set                   map[cookieKey]string
 	// maxlag is sent with each request; onMaxlag hears of each wait, and
 	// sleep waits, which tests replace.
 	maxlag   int
@@ -182,15 +183,19 @@ func (c *Client) resetJar() error {
 	if err != nil {
 		return err
 	}
-	c.pathsMu.Lock()
-	c.paths = map[string]string{}
-	c.pathsMu.Unlock()
+	c.setMu.Lock()
+	c.set = map[cookieKey]string{}
+	c.setMu.Unlock()
 	c.http.Jar = &pathJar{Jar: jar, c: c}
 	return nil
 }
 
-// pathJar is a cookie jar that records the path of each cookie set for the
-// API host, which the jar does not return, so that a stored session is
+// cookieKey names a cookie as the jar keeps it apart from others for one
+// host: two cookies of the same name with different paths are two cookies.
+type cookieKey struct{ name, path string }
+
+// pathJar is a cookie jar that records each cookie set for the API host with
+// its path, which the jar does not return, so that a stored session is
 // restored under the path the wiki gave it.
 type pathJar struct {
 	*cookiejar.Jar
@@ -199,17 +204,26 @@ type pathJar struct {
 
 func (j *pathJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 	if strings.EqualFold(u.Hostname(), j.c.url.Hostname()) {
-		j.c.pathsMu.Lock()
-		defer j.c.pathsMu.Unlock()
+		j.c.setMu.Lock()
+		defer j.c.setMu.Unlock()
 		for _, ck := range cookies {
 			p := ck.Path
 			if !strings.HasPrefix(p, "/") {
 				p = defaultCookiePath(u.Path)
 			}
-			j.c.paths[ck.Name] = p
+			j.c.set[cookieKey{ck.Name, p}] = ck.Value
 		}
 	}
 	j.Jar.SetCookies(u, cookies)
+}
+
+// cookiePathMatch reports whether a cookie of path p is sent with a request
+// for path r, as RFC 6265 section 5.1.4 defines it.
+func cookiePathMatch(r, p string) bool {
+	if r == "" {
+		r = "/"
+	}
+	return r == p || strings.HasPrefix(r, p) && (strings.HasSuffix(p, "/") || r[len(p)] == '/')
 }
 
 // defaultCookiePath is the path of a cookie set without one, as RFC 6265
@@ -246,26 +260,42 @@ func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 
 // Cookies returns the session cookies to store after a password login.
 func (c *Client) Cookies() map[string]string {
-	m := map[string]string{}
-	for _, ck := range c.http.Jar.Cookies(c.url) {
-		m[ck.Name] = ck.Value
-	}
-	return m
+	cookies, _ := c.session()
+	return cookies
 }
 
 // CookiePaths returns the path of each cookie Cookies returns, as the wiki set
 // it, to store with them for WithCookiePaths.
 func (c *Client) CookiePaths() map[string]string {
-	m := map[string]string{}
-	cookies := c.Cookies()
-	c.pathsMu.Lock()
-	defer c.pathsMu.Unlock()
-	for name := range cookies {
-		if p, ok := c.paths[name]; ok {
-			m[name] = p
+	_, paths := c.session()
+	return paths
+}
+
+// session returns the cookies the jar sends with a request to api.php, one of
+// each name, and the path of each, taken from the same cookie. Of two cookies
+// of one name, the jar sends the one of the longer path first, as the wiki
+// reads it, and that one is kept.
+func (c *Client) session() (cookies, paths map[string]string) {
+	cookies, paths = map[string]string{}, map[string]string{}
+	sent := c.http.Jar.Cookies(c.url)
+	c.setMu.Lock()
+	defer c.setMu.Unlock()
+	for _, ck := range sent {
+		if _, ok := cookies[ck.Name]; ok {
+			continue
+		}
+		cookies[ck.Name] = ck.Value
+		best := ""
+		for k, v := range c.set {
+			if k.name == ck.Name && v == ck.Value && cookiePathMatch(c.url.Path, k.path) && len(k.path) > len(best) {
+				best = k.path
+			}
+		}
+		if best != "" {
+			paths[ck.Name] = best
 		}
 	}
-	return m
+	return cookies, paths
 }
 
 // HTTPError is a non-2xx response.
