@@ -461,3 +461,65 @@ func TestCookiePathsRejected(t *testing.T) {
 		srv.Close()
 	}
 }
+
+// A deletion of a cookie of another domain leaves the record of the host-only
+// cookie of the same name and path, as the jar keeps them apart; a deletion
+// for the host itself is the jar's same cookie, and removes it. The wiki is
+// wiki.example.com, as the jar treats Domain on an IP address as host-only.
+func TestCookiePathsDomain(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		delete  *http.Cookie
+		cookies map[string]string
+		paths   map[string]string
+	}{
+		{"parent domain", &http.Cookie{Name: "session", Value: "x", Domain: "example.com", Path: "/w/api.php", MaxAge: -1},
+			map[string]string{"session": "x"}, map[string]string{"session": "/w/api.php"}},
+		{"own host", &http.Cookie{Name: "session", Value: "x", Domain: ".Wiki.Example.com", Path: "/w/api.php", MaxAge: -1},
+			map[string]string{}, map[string]string{}},
+	} {
+		otherCookie := "unset"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/w/other":
+				otherCookie = ""
+				if ck, err := r.Cookie("session"); err == nil {
+					otherCookie = ck.Value
+				}
+				_, _ = w.Write([]byte(`{}`))
+			case r.Form.Get("meta") == "tokens":
+				_, _ = w.Write([]byte(`{"query":{"tokens":{"logintoken":"t+\\"}}}`))
+			case r.Form.Get("action") == "login":
+				http.SetCookie(w, &http.Cookie{Name: "session", Value: "x", Path: "/w/api.php"})
+				_, _ = w.Write([]byte(`{"login":{"result":"Success"}}`))
+			case r.Form.Get("redirect") != "":
+				http.Redirect(w, r, "/w/other", http.StatusFound)
+			default:
+				http.SetCookie(w, c.delete)
+				_, _ = w.Write([]byte(`{"query":{"userinfo":{"id":7,"name":"Alice"}}}`))
+			}
+		}))
+		tr := &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+		}}
+		api := "http://wiki.example.com/w/api.php"
+		c0, err := New(api, WithBotPassword("Alice@bot", "secret"))
+		require.NoError(t, err)
+		c0.http.Transport = tr
+		_, err = c0.CurrentUser(context.Background())
+		require.NoError(t, err)
+		cookies, paths := c0.Cookies(), c0.CookiePaths()
+		assert.Equal(t, c.cookies, cookies, c.name)
+		assert.Equal(t, c.paths, paths, c.name)
+
+		c1, err := New(api, WithCookies(cookies), WithCookiePaths(paths))
+		require.NoError(t, err)
+		c1.http.Transport = tr
+		_, err = c1.Raw(context.Background(), http.MethodGet, url.Values{"action": {"query"}, "redirect": {"1"}})
+		require.NoError(t, err)
+		assert.Empty(t, otherCookie, c.name)
+		srv.Close()
+	}
+}

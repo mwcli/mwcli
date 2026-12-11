@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -190,9 +191,21 @@ func (c *Client) resetJar() error {
 	return nil
 }
 
-// cookieKey names a cookie as the jar keeps it apart from others for one
-// host: two cookies of the same name with different paths are two cookies.
-type cookieKey struct{ name, path string }
+// cookieKey names a cookie as the jar keeps it apart from others: by domain,
+// path and name, so that two cookies of the same name with different paths or
+// domains are two cookies.
+type cookieKey struct{ domain, path, name string }
+
+// cookieDomain is the domain the jar keeps ck under when u set it: the host
+// for a cookie without Domain or on an IP address, else the Domain in lower
+// case without its leading dot. ck must be one the jar accepts.
+func cookieDomain(u *url.URL, ck *http.Cookie) string {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if ck.Domain == "" || net.ParseIP(host) != nil {
+		return host
+	}
+	return strings.ToLower(strings.TrimPrefix(ck.Domain, "."))
+}
 
 // setCookie is the value of a recorded cookie and when it expires, zero for a
 // cookie of the session.
@@ -221,11 +234,12 @@ func (j *pathJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 			if !cookieAccepted(u, ck, p) {
 				continue
 			}
+			key := cookieKey{cookieDomain(u, ck), p, ck.Name}
 			expires, removed := cookieExpiry(ck, time.Now())
 			if removed {
-				delete(j.c.set, cookieKey{ck.Name, p})
+				delete(j.c.set, key)
 			} else {
-				j.c.set[cookieKey{ck.Name, p}] = setCookie{ck.Value, expires}
+				j.c.set[key] = setCookie{ck.Value, expires}
 			}
 		}
 	}
