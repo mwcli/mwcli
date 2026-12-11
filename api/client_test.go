@@ -365,3 +365,52 @@ func TestBotSessionNotOverHTTP(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, plainCookie)
 }
+
+// A wiki that deletes the stored session cookie, in the answer to the check
+// or later, ends the stored session even while it answers as logged in: the
+// deleted value is not sent again, and the client logs in before the next
+// request.
+func TestBotSessionDeleted(t *testing.T) {
+	for _, deleteAt := range []int{1, 2} {
+		var logins, apiRequests int
+		var sent []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			value := ""
+			if ck, err := r.Cookie("session"); err == nil {
+				value = ck.Value
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Form.Get("meta") == "tokens":
+				_, _ = w.Write([]byte(`{"query":{"tokens":{"logintoken":"t+\\"}}}`))
+			case r.Form.Get("action") == "login":
+				logins++
+				http.SetCookie(w, &http.Cookie{Name: "session", Value: "new", Path: "/"})
+				_, _ = w.Write([]byte(`{"login":{"result":"Success"}}`))
+			default:
+				apiRequests++
+				sent = append(sent, value)
+				if value == "old" && apiRequests == deleteAt {
+					http.SetCookie(w, &http.Cookie{Name: "session", Value: "", Path: "/", MaxAge: -1})
+				}
+				_, _ = w.Write([]byte(`{"query":{"userinfo":{"id":7,"name":"Alice"}}}`))
+			}
+		}))
+		var saved map[string]string
+		c, err := New(srv.URL+"/w/api.php", WithBotPassword("Alice@bot", "secret"), WithBotSession(map[string]string{"session": "old"}), OnBotLogin(func(ck map[string]string) { saved = ck }))
+		require.NoError(t, err)
+		for range 3 {
+			_, err = c.CurrentUser(context.Background())
+			require.NoError(t, err)
+		}
+		want := []string{"old", "new", "new", "new"}
+		if deleteAt == 2 {
+			want = []string{"old", "old", "new", "new"}
+		}
+		assert.Equal(t, want, sent, deleteAt)
+		assert.Equal(t, 1, logins, deleteAt)
+		assert.Equal(t, map[string]string{"session": "new"}, saved, deleteAt)
+		srv.Close()
+	}
+}

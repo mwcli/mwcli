@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -160,11 +161,14 @@ func New(apiURL string, opts ...Option) (*Client, error) {
 
 // apiJar adds stored session cookies to those of its jar for a request to the
 // API's own URL alone. A cookie of the same name the wiki has set since is
-// sent instead.
+// sent instead. When the wiki deletes a cookie of a stored name, the stored
+// session has ended: none of it is sent again, and the client logs in.
 type apiJar struct {
 	http.CookieJar
 	api     *url.URL
+	mu      sync.Mutex
 	cookies map[string]string
+	ended   bool
 }
 
 func (j *apiJar) Cookies(u *url.URL) []*http.Cookie {
@@ -176,12 +180,42 @@ func (j *apiJar) Cookies(u *url.URL) []*http.Cookie {
 	for _, ck := range cookies {
 		set[ck.Name] = true
 	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	for name, value := range j.cookies {
 		if !set[name] {
 			cookies = append(cookies, &http.Cookie{Name: name, Value: value})
 		}
 	}
 	return cookies
+}
+
+func (j *apiJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	if strings.EqualFold(u.Hostname(), j.api.Hostname()) {
+		now := time.Now()
+		j.mu.Lock()
+		for _, ck := range cookies {
+			_, stored := j.cookies[ck.Name]
+			deleted := ck.MaxAge < 0 || ck.MaxAge == 0 && !ck.Expires.IsZero() && !ck.Expires.After(now)
+			if stored && deleted {
+				j.cookies, j.ended = nil, true
+			}
+		}
+		j.mu.Unlock()
+	}
+	j.CookieJar.SetCookies(u, cookies)
+}
+
+// sessionEnded reports whether the wiki deleted a cookie of the stored bot
+// session.
+func (c *Client) sessionEnded() bool {
+	j, ok := c.http.Jar.(*apiJar)
+	if !ok {
+		return false
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.ended
 }
 
 // checkRedirect follows redirects of GET requests, which discovery relies on,
@@ -1257,21 +1291,24 @@ func (c *Client) namespaceNames(ctx context.Context) (map[int][]string, error) {
 
 // ensureLogin logs in with a bot password before the first request. For a
 // request to api.php (apiOnly), a stored bot session the wiki still accepts is
-// used instead; one it has ended is dropped before logging in. A request
+// used instead; one it has ended, or whose cookie it deleted, even later in
+// the run, is dropped before logging in. A request
 // elsewhere, such as to rest.php or a file, which the stored cookies do not
 // reach, logs in even with a session in use.
 func (c *Client) ensureLogin(ctx context.Context, apiOnly bool) error {
 	switch {
 	case c.botName == "" || c.botState == 1:
 		return nil
-	case c.botState == 2 && (apiOnly || !c.sessionOnly):
+	case c.botState == 2 && !(c.sessionOnly && (!apiOnly || c.sessionEnded())):
+		// Logged in, unless only through stored cookies a request does not
+		// reach, or that the wiki has since deleted.
 		return c.botErr
 	}
 	if c.botState == 0 && apiOnly && c.botSession != nil {
 		c.botState = 1
 		_, err := c.User(ctx)
 		c.botState = 2
-		if !errors.Is(err, ErrNotLoggedIn) {
+		if !errors.Is(err, ErrNotLoggedIn) && !(err == nil && c.sessionEnded()) {
 			c.botErr, c.sessionOnly = err, err == nil
 			return err
 		}
