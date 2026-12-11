@@ -169,7 +169,7 @@ func (c *Client) Fetch(ctx context.Context, rawURL string, w io.Writer) (string,
 	}
 	sameOrigin := c.url != nil && strings.EqualFold(req.URL.Scheme, c.url.Scheme) && strings.EqualFold(req.URL.Host, c.url.Host)
 	if sameOrigin {
-		if err := c.ensureLogin(ctx); err != nil {
+		if err := c.ensureLogin(ctx, false); err != nil {
 			return "", err
 		}
 	}

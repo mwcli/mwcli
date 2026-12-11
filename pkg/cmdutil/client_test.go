@@ -187,9 +187,9 @@ func TestSaveBotSessionKeepsOtherWikisSession(t *testing.T) {
 	require.NoError(t, err)
 	_, firstAccount, ok := first.ActiveAccount("wiki")
 	require.True(t, ok)
-	saveBotSession(first, Target{Name: "wiki", LoginKey: "wiki", API: "https://a.example/w/api.php"}, firstAccount, map[string]string{"s": "a"}, nil)
+	saveBotSession(first, Target{Name: "wiki", LoginKey: "wiki", API: "https://a.example/w/api.php"}, firstAccount, map[string]string{"s": "a"})
 
-	saveBotSession(cfg, Target{Name: "wiki", LoginKey: "wiki", API: "https://b.example/w/api.php"}, account, map[string]string{"s": "b"}, nil)
+	saveBotSession(cfg, Target{Name: "wiki", LoginKey: "wiki", API: "https://b.example/w/api.php"}, account, map[string]string{"s": "b"})
 
 	loaded, err := config.LoadDir(cfg.Dir)
 	require.NoError(t, err)
@@ -199,7 +199,7 @@ func TestSaveBotSessionKeepsOtherWikisSession(t *testing.T) {
 	assert.Equal(t, map[string]string{"s": "a"}, saved.Cookies)
 
 	// The wiki the session belongs to replaces it.
-	saveBotSession(loaded, Target{Name: "wiki", LoginKey: "wiki", API: "https://a.example/w/api.php"}, saved, map[string]string{"s": "a2"}, nil)
+	saveBotSession(loaded, Target{Name: "wiki", LoginKey: "wiki", API: "https://a.example/w/api.php"}, saved, map[string]string{"s": "a2"})
 	loaded, err = config.LoadDir(cfg.Dir)
 	require.NoError(t, err)
 	_, saved, _ = loaded.ActiveAccount("wiki")

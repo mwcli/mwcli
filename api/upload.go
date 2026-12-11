@@ -77,7 +77,7 @@ func (w UploadWarnings) Error() string {
 // MinChunkSize. When the wiki warns and IgnoreWarnings is not set, nothing is
 // published and the error is UploadWarnings.
 func (c *Client) Upload(ctx context.Context, filename string, r io.ReaderAt, size int64, opts UploadOptions) (*UploadResult, error) {
-	if err := c.ensureLogin(ctx); err != nil {
+	if err := c.ensureLogin(ctx, true); err != nil {
 		return nil, err
 	}
 	token, err := c.TokenOf(ctx, "csrf")

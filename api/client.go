@@ -7,14 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -37,16 +35,12 @@ type Client struct {
 	botState             int // 0 not tried, 1 logging in, 2 done
 	botErr               error
 	loginDomain          string
-	// botSession says the jar holds the cookies of an earlier bot password
-	// login, tried before logging in again; onBotLogin hears of each login.
-	botSession bool
-	onBotLogin func(cookies, paths map[string]string)
-	// restore and restorePaths are the stored session cookies New puts in the
-	// jar; set records the value of each cookie the jar took for the API host,
-	// by name and path, as the jar does not return paths.
-	restore, restorePaths map[string]string
-	setMu                 sync.Mutex
-	set                   map[cookieKey]setCookie
+	// botSession holds the cookies of an earlier bot password login, sent
+	// only to api.php and tried before logging in again; sessionOnly says the
+	// client is logged in through them alone. onBotLogin hears of each login.
+	botSession  map[string]string
+	sessionOnly bool
+	onBotLogin  func(cookies map[string]string)
 	// maxlag is sent with each request; onMaxlag hears of each wait, and
 	// sleep waits, which tests replace.
 	maxlag   int
@@ -78,21 +72,23 @@ func WithBotPassword(name, password string) Option {
 }
 
 // WithBotSession sends the session cookies of an earlier bot password login,
-// such as those OnBotLogin gave, as WithCookies does. With WithBotPassword, the
-// client logs in again only when the wiki no longer accepts them.
+// such as those OnBotLogin gave, with WithBotPassword. Only names and values
+// are stored, so the cookies go only with requests to the API's own URL, the
+// one they were taken for: the same scheme, host, port and path, whatever the
+// query, and a redirect elsewhere does not carry them. The client checks them
+// before the first request and logs in again when the wiki no longer accepts
+// them, and before a request to rest.php or a file, which they do not reach.
 func WithBotSession(cookies map[string]string) Option {
 	return func(c *Client) {
 		if len(cookies) > 0 {
-			WithCookies(cookies)(c)
-			c.botSession = true
+			c.botSession = cookies
 		}
 	}
 }
 
 // OnBotLogin calls f after each bot password login with the cookies of the new
-// session and their paths, such as to store them for WithBotSession and
-// WithCookiePaths.
-func OnBotLogin(f func(cookies, paths map[string]string)) Option {
+// session, such as to store them for WithBotSession.
+func OnBotLogin(f func(cookies map[string]string)) Option {
 	return func(c *Client) { c.onBotLogin = f }
 }
 
@@ -103,26 +99,18 @@ func WithLoginDomain(domain string) Option {
 }
 
 // WithCookies sends session cookies, such as those Cookies returned after a
-// password login. They are restored for the API's host alone, only over HTTPS
-// when the API is HTTPS, so that a redirect to plain HTTP never carries them,
-// and each under the path WithCookiePaths gives it, as the wiki set it. A
-// cookie without a path, stored before mw kept paths, goes under the directory
-// of api.php.
+// password login. Only names and values are stored, so the cookies are
+// restored as narrowly as the API allows: for its host alone, under the path
+// of api.php, and only over HTTPS when the API is HTTPS, so that a redirect to
+// plain HTTP never carries them.
 func WithCookies(cookies map[string]string) Option {
 	return func(c *Client) {
-		if c.restore == nil {
-			c.restore = map[string]string{}
-		}
+		var list []*http.Cookie
 		for name, value := range cookies {
-			c.restore[name] = value
+			list = append(list, &http.Cookie{Name: name, Value: value, Secure: c.url.Scheme == "https"})
 		}
+		c.http.Jar.SetCookies(c.url, list)
 	}
-}
-
-// WithCookiePaths gives the paths of the cookies of WithCookies or
-// WithBotSession, such as those CookiePaths returned.
-func WithCookiePaths(paths map[string]string) Option {
-	return func(c *Client) { c.restorePaths = paths }
 }
 
 // DefaultMaxlag is the maxlag a client sends unless WithMaxlag says another:
@@ -155,153 +143,45 @@ func New(apiURL string, opts ...Option) (*Client, error) {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return nil, fmt.Errorf("invalid API URL %q", apiURL)
 	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return nil, err
+	}
 	c := &Client{API: apiURL, url: u, UserAgent: DefaultUserAgent, maxlag: DefaultMaxlag, sleep: sleepContext}
-	c.http = &http.Client{Timeout: 45 * time.Second, CheckRedirect: c.checkRedirect}
+	c.http = &http.Client{Jar: jar, Timeout: 45 * time.Second, CheckRedirect: c.checkRedirect}
 	for _, opt := range opts {
 		opt(c)
 	}
-	if err := c.resetJar(); err != nil {
-		return nil, err
-	}
-	if len(c.restore) > 0 {
-		var list []*http.Cookie
-		for name, value := range c.restore {
-			ck := &http.Cookie{Name: name, Value: value, Secure: u.Scheme == "https"}
-			if p := c.restorePaths[name]; strings.HasPrefix(p, "/") {
-				ck.Path = p
-			}
-			list = append(list, ck)
-		}
-		c.http.Jar.SetCookies(u, list)
+	if c.botName != "" && c.botSession != nil {
+		c.http.Jar = &apiJar{CookieJar: jar, api: u, cookies: c.botSession}
 	}
 	return c, nil
 }
 
-// resetJar gives the client an empty cookie jar that records the path of each
-// cookie set for the API host.
-func (c *Client) resetJar() error {
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		return err
+// apiJar adds stored session cookies to those of its jar for a request to the
+// API's own URL alone. A cookie of the same name the wiki has set since is
+// sent instead.
+type apiJar struct {
+	http.CookieJar
+	api     *url.URL
+	cookies map[string]string
+}
+
+func (j *apiJar) Cookies(u *url.URL) []*http.Cookie {
+	cookies := j.CookieJar.Cookies(u)
+	if !strings.EqualFold(u.Scheme, j.api.Scheme) || !strings.EqualFold(u.Host, j.api.Host) || u.EscapedPath() != j.api.EscapedPath() {
+		return cookies
 	}
-	c.setMu.Lock()
-	c.set = map[cookieKey]setCookie{}
-	c.setMu.Unlock()
-	c.http.Jar = &pathJar{Jar: jar, c: c}
-	return nil
-}
-
-// cookieKey names a cookie as the jar keeps it apart from others: by domain,
-// path and name, so that two cookies of the same name with different paths or
-// domains are two cookies.
-type cookieKey struct{ domain, path, name string }
-
-// cookieDomain is the domain the jar keeps ck under when u set it: the host
-// for a cookie without Domain or on an IP address, else the Domain in lower
-// case without its leading dot. ck must be one the jar accepts.
-func cookieDomain(u *url.URL, ck *http.Cookie) string {
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	if ck.Domain == "" || net.ParseIP(host) != nil {
-		return host
+	set := map[string]bool{}
+	for _, ck := range cookies {
+		set[ck.Name] = true
 	}
-	return strings.ToLower(strings.TrimPrefix(ck.Domain, "."))
-}
-
-// setCookie is the value of a recorded cookie and when it expires, zero for a
-// cookie of the session.
-type setCookie struct {
-	value   string
-	expires time.Time
-}
-
-// pathJar is a cookie jar that records each cookie set for the API host with
-// its path, which the jar does not return, so that a stored session is
-// restored under the path the wiki gave it.
-type pathJar struct {
-	*cookiejar.Jar
-	c *Client
-}
-
-func (j *pathJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
-	if strings.EqualFold(u.Hostname(), j.c.url.Hostname()) {
-		j.c.setMu.Lock()
-		defer j.c.setMu.Unlock()
-		for _, ck := range cookies {
-			p := ck.Path
-			if !strings.HasPrefix(p, "/") {
-				p = defaultCookiePath(u.Path)
-			}
-			if !cookieAccepted(u, ck, p) {
-				continue
-			}
-			key := cookieKey{cookieDomain(u, ck), p, ck.Name}
-			expires, removed := cookieExpiry(ck, time.Now())
-			if removed {
-				delete(j.c.set, key)
-			} else {
-				j.c.set[key] = setCookie{ck.Value, expires}
-			}
+	for name, value := range j.cookies {
+		if !set[name] {
+			cookies = append(cookies, &http.Cookie{Name: name, Value: value})
 		}
 	}
-	j.Jar.SetCookies(u, cookies)
-}
-
-// cookieAccepted reports whether a jar takes ck, set by a response from u,
-// such as not for a Domain other than u's host: an empty jar is given a live
-// copy of ck alone and asked for it at its path, so that a deletion is
-// checked as well and no other cookie answers for it.
-func cookieAccepted(u *url.URL, ck *http.Cookie, path string) bool {
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		return false
-	}
-	live := *ck
-	live.MaxAge, live.Expires = 0, time.Time{}
-	jar.SetCookies(u, []*http.Cookie{&live})
-	scheme := u.Scheme
-	if live.Secure {
-		scheme = "https"
-	}
-	for _, got := range jar.Cookies(&url.URL{Scheme: scheme, Host: u.Host, Path: path}) {
-		if got.Name == ck.Name {
-			return true
-		}
-	}
-	return false
-}
-
-// cookieExpiry returns when ck expires, zero for a cookie of the session, and
-// whether it tells the jar to delete the cookie now: a Max-Age of 0 or less
-// or, without Max-Age, an Expires in the past.
-func cookieExpiry(ck *http.Cookie, now time.Time) (time.Time, bool) {
-	switch {
-	case ck.MaxAge > 0:
-		return now.Add(time.Duration(ck.MaxAge) * time.Second), false
-	case ck.MaxAge < 0:
-		return time.Time{}, true
-	case ck.Expires.IsZero():
-		return time.Time{}, false
-	}
-	return ck.Expires, !ck.Expires.After(now)
-}
-
-// cookiePathMatch reports whether a cookie of path p is sent with a request
-// for path r, as RFC 6265 section 5.1.4 defines it.
-func cookiePathMatch(r, p string) bool {
-	if r == "" {
-		r = "/"
-	}
-	return r == p || strings.HasPrefix(r, p) && (strings.HasSuffix(p, "/") || r[len(p)] == '/')
-}
-
-// defaultCookiePath is the path of a cookie set without one, as RFC 6265
-// section 5.1.4 defines it: the directory of the request path.
-func defaultCookiePath(p string) string {
-	i := strings.LastIndex(p, "/")
-	if i <= 0 {
-		return "/"
-	}
-	return p[:i]
+	return cookies
 }
 
 // checkRedirect follows redirects of GET requests, which discovery relies on,
@@ -328,47 +208,11 @@ func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 
 // Cookies returns the session cookies to store after a password login.
 func (c *Client) Cookies() map[string]string {
-	cookies, _ := c.session()
-	return cookies
-}
-
-// CookiePaths returns the path of each cookie Cookies returns, as the wiki set
-// it, to store with them for WithCookiePaths.
-func (c *Client) CookiePaths() map[string]string {
-	_, paths := c.session()
-	return paths
-}
-
-// session returns the cookies the jar sends with a request to api.php, one of
-// each name, and the path of each, taken from a live cookie of the same name
-// and value. Of two cookies of one name, the jar sends the one of the longer
-// path first, as the wiki reads it, and that value is kept. When cookies of
-// that name and value live under several paths that api.php is in, the
-// shortest is kept, so that the restored cookie still reaches the other paths
-// it did, such as rest.php beside api.php.
-func (c *Client) session() (cookies, paths map[string]string) {
-	cookies, paths = map[string]string{}, map[string]string{}
-	sent := c.http.Jar.Cookies(c.url)
-	now := time.Now()
-	c.setMu.Lock()
-	defer c.setMu.Unlock()
-	for _, ck := range sent {
-		if _, ok := cookies[ck.Name]; ok {
-			continue
-		}
-		cookies[ck.Name] = ck.Value
-		best := ""
-		for k, v := range c.set {
-			live := v.expires.IsZero() || v.expires.After(now)
-			if k.name == ck.Name && v.value == ck.Value && live && cookiePathMatch(c.url.Path, k.path) && (best == "" || len(k.path) < len(best)) {
-				best = k.path
-			}
-		}
-		if best != "" {
-			paths[ck.Name] = best
-		}
+	m := map[string]string{}
+	for _, ck := range c.http.Jar.Cookies(c.url) {
+		m[ck.Name] = ck.Value
 	}
-	return cookies, paths
+	return m
 }
 
 // HTTPError is a non-2xx response.
@@ -397,7 +241,7 @@ func (e *APIError) Error() string { return "MediaWiki API error " + e.Code + ": 
 // Raw sends params with method and returns the response body. A non-2xx status
 // is an *HTTPError; API errors in the body are not checked.
 func (c *Client) Raw(ctx context.Context, method string, params url.Values) ([]byte, error) {
-	if err := c.ensureLogin(ctx); err != nil {
+	if err := c.ensureLogin(ctx, true); err != nil {
 		return nil, err
 	}
 	if c.maxlag > 0 && !params.Has("maxlag") {
@@ -1411,29 +1255,39 @@ func (c *Client) namespaceNames(ctx context.Context) (map[int][]string, error) {
 	return all, nil
 }
 
-// ensureLogin logs in with a bot password before the first request. A stored
-// bot session the wiki still accepts is used instead; one it has ended is
-// dropped before logging in again.
-func (c *Client) ensureLogin(ctx context.Context) error {
-	if c.botName == "" || c.botState != 0 {
+// ensureLogin logs in with a bot password before the first request. For a
+// request to api.php (apiOnly), a stored bot session the wiki still accepts is
+// used instead; one it has ended is dropped before logging in. A request
+// elsewhere, such as to rest.php or a file, which the stored cookies do not
+// reach, logs in even with a session in use.
+func (c *Client) ensureLogin(ctx context.Context, apiOnly bool) error {
+	switch {
+	case c.botName == "" || c.botState == 1:
+		return nil
+	case c.botState == 2 && (apiOnly || !c.sessionOnly):
 		return c.botErr
+	}
+	if c.botState == 0 && apiOnly && c.botSession != nil {
+		c.botState = 1
+		_, err := c.User(ctx)
+		c.botState = 2
+		if !errors.Is(err, ErrNotLoggedIn) {
+			c.botErr, c.sessionOnly = err, err == nil
+			return err
+		}
 	}
 	c.botState = 1
 	defer func() { c.botState = 2 }()
-	if c.botSession {
-		_, err := c.User(ctx)
-		if !errors.Is(err, ErrNotLoggedIn) {
-			c.botErr = err
-			return err
-		}
-		if err := c.resetJar(); err != nil {
-			c.botErr = err
-			return err
-		}
+	c.sessionOnly = false
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		c.botErr = err
+		return err
 	}
+	c.http.Jar = jar
 	c.botErr = c.BotLogin(ctx, c.botName, c.botPassword, c.loginDomain)
 	if c.botErr == nil && c.onBotLogin != nil {
-		c.onBotLogin(c.Cookies(), c.CookiePaths())
+		c.onBotLogin(c.Cookies())
 	}
 	return c.botErr
 }

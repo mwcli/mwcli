@@ -233,8 +233,8 @@ func (f *Factory) Client(ctx context.Context, cfg *config.Config, t Target) (*ap
 	// The session of a bot password is kept for one api.php of the farm, the
 	// one it was made at, so that the wikis of a farm do not replace it in turn.
 	if ok && !src.FromEnv && src.Account.Auth == config.AuthBotPassword && (src.Account.SessionAPI == "" || src.Account.SessionAPI == t.API) {
-		opts = append(opts, api.OnBotLogin(func(cookies, paths map[string]string) {
-			saveBotSession(cfg, t, src.Account, cookies, paths)
+		opts = append(opts, api.OnBotLogin(func(cookies map[string]string) {
+			saveBotSession(cfg, t, src.Account, cookies)
 		}))
 	}
 	c, err := newClient(t.API, src.Account, opts)
@@ -246,9 +246,9 @@ func (f *Factory) Client(ctx context.Context, cfg *config.Config, t Target) (*ap
 // config.yml since this one read it, the session is stored only while the
 // account there still has the same bot password and no session of another
 // api.php of the farm.
-func saveBotSession(cfg *config.Config, t Target, account *config.Account, cookies, paths map[string]string) {
+func saveBotSession(cfg *config.Config, t Target, account *config.Account, cookies map[string]string) {
 	before := *account
-	account.Cookies, account.CookiePaths, account.SessionAPI = cookies, paths, t.API
+	account.Cookies, account.SessionAPI = cookies, t.API
 	err := cfg.Save()
 	if !errors.Is(err, config.ErrChanged) {
 		if err != nil {
@@ -262,7 +262,7 @@ func saveBotSession(cfg *config.Config, t Target, account *config.Account, cooki
 			(stored.SessionAPI != "" && stored.SessionAPI != t.API) {
 			return config.ErrChanged
 		}
-		stored.Cookies, stored.CookiePaths, stored.SessionAPI = account.Cookies, account.CookiePaths, account.SessionAPI
+		stored.Cookies, stored.SessionAPI = account.Cookies, account.SessionAPI
 		return nil
 	})
 	if err != nil && !errors.Is(err, config.ErrChanged) {
@@ -356,7 +356,7 @@ func RenewSessionIfNeeded(ctx context.Context, ios *iostreams.IOStreams, cfg *co
 		return &AuthError{Err: fmt.Errorf("the session for %s has ended and logging in again with the saved password failed: %w\nrun `mw auth login --wiki %s`", t.Name, err, t.Name)}
 	}
 	before := *account
-	account.Cookies, account.CookiePaths = fresh.Cookies(), fresh.CookiePaths()
+	account.Cookies = fresh.Cookies()
 	err = cfg.Save()
 	if errors.Is(err, config.ErrChanged) {
 		err = saveRenewedSession(cfg.Dir, loginKey(t), &before, account)
@@ -375,7 +375,7 @@ func saveRenewedSession(dir, key string, before, account *config.Account) error 
 		if stored == nil || stored.Auth != before.Auth || stored.Password != before.Password || stored.PasswordAPI != before.PasswordAPI {
 			return config.ErrChanged
 		}
-		stored.Cookies, stored.CookiePaths = account.Cookies, account.CookiePaths
+		stored.Cookies = account.Cookies
 		return nil
 	})
 }
@@ -510,7 +510,7 @@ func NewClient(apiURL string, account *config.Account) (*api.Client, error) {
 // session of apiURL.
 func newClient(apiURL string, account *config.Account, opts []api.Option) (*api.Client, error) {
 	if account != nil && account.Auth == config.AuthBotPassword && account.SessionAPI == apiURL {
-		opts = append(opts, api.WithBotSession(account.Cookies), api.WithCookiePaths(account.CookiePaths))
+		opts = append(opts, api.WithBotSession(account.Cookies))
 	}
 	return api.New(apiURL, opts...)
 }
@@ -538,7 +538,7 @@ func ClientOptions(account *config.Account) []api.Option {
 			opts = append(opts, api.WithLoginDomain(account.Domain))
 		}
 	default:
-		opts = append(opts, api.WithCookies(account.Cookies), api.WithCookiePaths(account.CookiePaths))
+		opts = append(opts, api.WithCookies(account.Cookies))
 	}
 	return opts
 }
