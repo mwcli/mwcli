@@ -52,13 +52,8 @@ type RESTResponse struct {
 // REST sends a request to path under rest.php, with body as its content when
 // not nil, and returns the response whatever its status.
 func (c *Client) REST(ctx context.Context, method, path string, query url.Values, body []byte, contentType string) (*RESTResponse, error) {
-	if c.botName != "" && c.botState == 0 {
-		c.botState = 1
-		c.botErr = c.BotLogin(ctx, c.botName, c.botPassword, c.loginDomain)
-		c.botState = 2
-	}
-	if c.botErr != nil {
-		return nil, c.botErr
+	if err := c.ensureLogin(ctx, false); err != nil {
+		return nil, err
 	}
 	u, err := c.RESTURL(path)
 	if err != nil {

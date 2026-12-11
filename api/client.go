@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -35,6 +36,12 @@ type Client struct {
 	botState             int // 0 not tried, 1 logging in, 2 done
 	botErr               error
 	loginDomain          string
+	// botSession holds the cookies of an earlier bot password login, sent
+	// only to api.php and tried before logging in again; sessionOnly says the
+	// client is logged in through them alone. onBotLogin hears of each login.
+	botSession  map[string]string
+	sessionOnly bool
+	onBotLogin  func(cookies map[string]string)
 	// maxlag is sent with each request; onMaxlag hears of each wait, and
 	// sleep waits, which tests replace.
 	maxlag   int
@@ -65,6 +72,27 @@ func WithBotPassword(name, password string) Option {
 	return func(c *Client) { c.botName, c.botPassword = name, password }
 }
 
+// WithBotSession sends the session cookies of an earlier bot password login,
+// such as those OnBotLogin gave, with WithBotPassword. Only names and values
+// are stored, so the cookies go only with requests to the API's own URL, the
+// one they were taken for: the same scheme, host, port and path, whatever the
+// query, and a redirect elsewhere does not carry them. The client checks them
+// before the first request and logs in again when the wiki no longer accepts
+// them, and before a request to rest.php or a file, which they do not reach.
+func WithBotSession(cookies map[string]string) Option {
+	return func(c *Client) {
+		if len(cookies) > 0 {
+			c.botSession = cookies
+		}
+	}
+}
+
+// OnBotLogin calls f after each bot password login with the cookies of the new
+// session, such as to store them for WithBotSession.
+func OnBotLogin(f func(cookies map[string]string)) Option {
+	return func(c *Client) { c.onBotLogin = f }
+}
+
 // WithLoginDomain sets the authentication domain of the bot password login,
 // for a wiki that logs in through LDAP with several domains.
 func WithLoginDomain(domain string) Option {
@@ -72,12 +100,15 @@ func WithLoginDomain(domain string) Option {
 }
 
 // WithCookies sends session cookies, such as those Cookies returned after a
-// password login.
+// password login. Only names and values are stored, so the cookies are
+// restored as narrowly as the API allows: for its host alone, under the path
+// of api.php, and only over HTTPS when the API is HTTPS, so that a redirect to
+// plain HTTP never carries them.
 func WithCookies(cookies map[string]string) Option {
 	return func(c *Client) {
 		var list []*http.Cookie
 		for name, value := range cookies {
-			list = append(list, &http.Cookie{Name: name, Value: value})
+			list = append(list, &http.Cookie{Name: name, Value: value, Secure: c.url.Scheme == "https"})
 		}
 		c.http.Jar.SetCookies(c.url, list)
 	}
@@ -122,7 +153,89 @@ func New(apiURL string, opts ...Option) (*Client, error) {
 	for _, opt := range opts {
 		opt(c)
 	}
+	if c.botName != "" && c.botSession != nil {
+		c.http.Jar = &apiJar{CookieJar: jar, api: u, cookies: c.botSession}
+	}
 	return c, nil
+}
+
+// apiJar adds stored session cookies to those of its jar for a request to the
+// API's own URL alone. A cookie of the same name the wiki has set since is
+// sent instead. When the wiki deletes a cookie of a stored name that would be
+// sent to the API URL, the stored session has ended: none of it is sent
+// again, and the client logs in.
+type apiJar struct {
+	http.CookieJar
+	api     *url.URL
+	mu      sync.Mutex
+	cookies map[string]string
+	ended   bool
+}
+
+func (j *apiJar) Cookies(u *url.URL) []*http.Cookie {
+	cookies := j.CookieJar.Cookies(u)
+	if !strings.EqualFold(u.Scheme, j.api.Scheme) || !strings.EqualFold(u.Host, j.api.Host) || u.EscapedPath() != j.api.EscapedPath() {
+		return cookies
+	}
+	set := map[string]bool{}
+	for _, ck := range cookies {
+		set[ck.Name] = true
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for name, value := range j.cookies {
+		if !set[name] {
+			cookies = append(cookies, &http.Cookie{Name: name, Value: value})
+		}
+	}
+	return cookies
+}
+
+func (j *apiJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	now := time.Now()
+	j.mu.Lock()
+	for _, ck := range cookies {
+		_, stored := j.cookies[ck.Name]
+		deleted := ck.MaxAge < 0 || ck.MaxAge == 0 && !ck.Expires.IsZero() && !ck.Expires.After(now)
+		if stored && deleted && j.reaches(u, ck) {
+			j.cookies, j.ended = nil, true
+		}
+	}
+	j.mu.Unlock()
+	j.CookieJar.SetCookies(u, cookies)
+}
+
+// reaches reports whether a cookie like ck, set by a response from u, would be
+// sent with a request to the API URL: an empty jar takes a copy of ck without
+// its expiry and is asked for it there, so that its own rules of domain, path
+// and Secure decide. A deletion elsewhere, such as of an old cookie of the
+// same name under another path, leaves the stored session.
+func (j *apiJar) reaches(u *url.URL, ck *http.Cookie) bool {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return true
+	}
+	live := *ck
+	live.MaxAge, live.Expires = 0, time.Time{}
+	jar.SetCookies(u, []*http.Cookie{&live})
+	for _, got := range jar.Cookies(j.api) {
+		if got.Name == ck.Name {
+			return true
+		}
+	}
+	return false
+}
+
+// sessionEnded reports whether the wiki deleted a cookie of the stored bot
+// session.
+func (c *Client) sessionEnded() bool {
+	j, ok := c.http.Jar.(*apiJar)
+	if !ok {
+		return false
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.ended
 }
 
 // checkRedirect follows redirects of GET requests, which discovery relies on,
@@ -182,14 +295,8 @@ func (e *APIError) Error() string { return "MediaWiki API error " + e.Code + ": 
 // Raw sends params with method and returns the response body. A non-2xx status
 // is an *HTTPError; API errors in the body are not checked.
 func (c *Client) Raw(ctx context.Context, method string, params url.Values) ([]byte, error) {
-	if c.botName != "" && c.botState == 0 {
-		// A bot password session is short lived, so each run logs in afresh.
-		c.botState = 1
-		c.botErr = c.BotLogin(ctx, c.botName, c.botPassword, c.loginDomain)
-		c.botState = 2
-	}
-	if c.botErr != nil {
-		return nil, c.botErr
+	if err := c.ensureLogin(ctx, true); err != nil {
+		return nil, err
 	}
 	if c.maxlag > 0 && !params.Has("maxlag") {
 		p := url.Values{}
@@ -1200,6 +1307,46 @@ func (c *Client) namespaceNames(ctx context.Context) (map[int][]string, error) {
 		all[a.ID] = append(all[a.ID], a.Alias)
 	}
 	return all, nil
+}
+
+// ensureLogin logs in with a bot password before the first request. For a
+// request to api.php (apiOnly), a stored bot session the wiki still accepts is
+// used instead; one it has ended, or whose cookie it deleted, even later in
+// the run, is dropped before logging in. A request
+// elsewhere, such as to rest.php or a file, which the stored cookies do not
+// reach, logs in even with a session in use.
+func (c *Client) ensureLogin(ctx context.Context, apiOnly bool) error {
+	switch {
+	case c.botName == "" || c.botState == 1:
+		return nil
+	case c.botState == 2 && !(c.sessionOnly && (!apiOnly || c.sessionEnded())):
+		// Logged in, unless only through stored cookies a request does not
+		// reach, or that the wiki has since deleted.
+		return c.botErr
+	}
+	if c.botState == 0 && apiOnly && c.botSession != nil {
+		c.botState = 1
+		_, err := c.User(ctx)
+		c.botState = 2
+		if !errors.Is(err, ErrNotLoggedIn) && !(err == nil && c.sessionEnded()) {
+			c.botErr, c.sessionOnly = err, err == nil
+			return err
+		}
+	}
+	c.botState = 1
+	defer func() { c.botState = 2 }()
+	c.sessionOnly = false
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		c.botErr = err
+		return err
+	}
+	c.http.Jar = jar
+	c.botErr = c.BotLogin(ctx, c.botName, c.botPassword, c.loginDomain)
+	if c.botErr == nil && c.onBotLogin != nil {
+		c.onBotLogin(c.Cookies())
+	}
+	return c.botErr
 }
 
 // IsBotName reports whether name looks like the login name of a bot password,

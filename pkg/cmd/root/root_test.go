@@ -42,6 +42,8 @@ type fakeWiki struct {
 	prop       string
 	lists      []url.Values
 	botLogins  int
+	// sessionsEnded makes the wiki refuse every session cookie until the next login.
+	sessionsEnded bool
 	// twoFactor makes every account password login ask for a code, as TwoFA's does.
 	twoFactor bool
 	// editFlags are the flags of the last edit, such as "nocreate minor".
@@ -120,7 +122,7 @@ func (w *fakeWiki) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		}
 		authed = true
 	}
-	if ck, err := r.Cookie("fakesession"); err == nil && ck.Value == "bot" {
+	if ck, err := r.Cookie("fakesession"); err == nil && ck.Value == "bot" && !w.sessionsEnded {
 		authed = true
 	}
 	send := func(v any) { rw.Header().Set("Content-Type", "application/json"); _ = json.NewEncoder(rw).Encode(v) }
@@ -220,6 +222,7 @@ func (w *fakeWiki) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		}
 		w.domains = append(w.domains, p("domain"))
 		pass := func() {
+			w.sessionsEnded = false
 			http.SetCookie(rw, &http.Cookie{Name: "fakesession", Value: "bot", Path: "/"})
 			send(map[string]any{"clientlogin": map[string]string{"status": "PASS", "username": "Jmnote"}})
 		}
@@ -250,6 +253,7 @@ func (w *fakeWiki) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			send(map[string]any{"login": map[string]string{"result": "Failed", "reason": "Incorrect username or password entered."}})
 			return
 		}
+		w.sessionsEnded = false
 		http.SetCookie(rw, &http.Cookie{Name: "fakesession", Value: "bot", Path: "/"})
 		send(map[string]any{"login": map[string]string{"result": "Success", "lgusername": "Jmnote"}})
 	case p("meta") == "siteinfo":
@@ -1351,9 +1355,10 @@ func TestBotPassword(t *testing.T) {
 	assert.Equal(t, config.AuthBotPassword, a.Auth)
 	assert.Equal(t, "Jmnote@mw", a.BotName)
 	assert.Equal(t, "botpw", a.BotPassword)
-	assert.Empty(t, a.Cookies)
+	assert.Equal(t, map[string]string{"fakesession": "bot"}, a.Cookies)
+	assert.Equal(t, e.api, a.SessionAPI)
 
-	// Each run logs in again: the stored session would expire.
+	// Later runs use the stored session while the wiki accepts it.
 	t.Setenv("MW_PASSWORD", "")
 	before := e.wiki.botLogins
 	out, stderr, code := e.run("", "auth", "status")
@@ -1361,11 +1366,25 @@ func TestBotPassword(t *testing.T) {
 	assert.Contains(t, out, "- Auth: bot password Jmnote@mw")
 	assert.Contains(t, out, "- Password: ********")
 	assert.NotContains(t, out, "botpw")
-	assert.Equal(t, before+1, e.wiki.botLogins)
+	assert.Equal(t, before, e.wiki.botLogins)
 
 	_, stderr, code = e.run("New", "page", "edit", "Sandbox", "-F", "-")
 	require.Equal(t, 0, code, stderr)
 	require.Len(t, e.wiki.edits, 1)
+	assert.Equal(t, before, e.wiki.botLogins)
+
+	// A session the wiki has ended is replaced by a new login, which is stored.
+	e.wiki.sessionsEnded = true
+	_, stderr, code = e.run("Newer", "page", "edit", "Sandbox", "-F", "-")
+	require.Equal(t, 0, code, stderr)
+	require.Len(t, e.wiki.edits, 2)
+	assert.Equal(t, before+1, e.wiki.botLogins)
+	cfg, err = config.LoadDir(e.dir)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"fakesession": "bot"}, cfg.Farm(e.host).Account("Jmnote").Cookies)
+	_, stderr, code = e.run("", "page", "view", "Sandbox")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, before+1, e.wiki.botLogins)
 
 	_, _, code = e.run("", "auth", "token")
 	assert.Equal(t, 1, code)
@@ -1379,10 +1398,29 @@ func TestBotPassword(t *testing.T) {
 	_, _, code = e.run("x", "page", "edit", "Sandbox", "--wiki", other, "-F", "-")
 	assert.Equal(t, 4, code)
 	assert.Equal(t, before, e.wiki.botLogins)
-	require.Len(t, e.wiki.edits, 1)
+	require.Len(t, e.wiki.edits, 2)
+
+	// Another wiki of the farm logs in with the bot password on each run and
+	// leaves the stored session to the wiki it was made at.
+	cfg, err = config.LoadDir(e.dir)
+	require.NoError(t, err)
+	farm := cfg.Farm(e.host)
+	farm.Sites = append(farm.Sites, config.FarmSite{Host: "other.test", API: other})
+	require.NoError(t, cfg.Save())
+	before = e.wiki.botLogins
+	_, stderr, code = e.run("", "page", "view", "Sandbox", "--wiki", "other.test")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, before+1, e.wiki.botLogins)
+	cfg, err = config.LoadDir(e.dir)
+	require.NoError(t, err)
+	assert.Equal(t, e.api, cfg.Farm(e.host).Account("Jmnote").SessionAPI)
+	_, stderr, code = e.run("", "page", "view", "Sandbox", "--wiki", e.api)
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, before+1, e.wiki.botLogins)
 
 	cfg.Farm(e.host).Account("Jmnote").BotPassword = "deleted"
 	require.NoError(t, cfg.Save())
+	e.wiki.sessionsEnded = true
 	out, _, code = e.run("", "auth", "status")
 	assert.Equal(t, 1, code)
 	assert.Contains(t, out, "The bot password was not accepted")
@@ -2030,6 +2068,7 @@ func TestLoginDomain(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	cfg, _ := config.LoadDir(e.dir)
 	assert.Equal(t, "corp", cfg.Farm(e.host).Account("Jmnote").Domain)
+	e.wiki.sessionsEnded = true
 	_, stderr, code = e.run("", "page", "view", "Sandbox", "--wiki", e.api)
 	require.Equal(t, 0, code, stderr)
 	assert.Equal(t, []string{"corp", "corp"}, e.wiki.domains)

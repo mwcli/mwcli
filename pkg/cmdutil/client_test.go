@@ -173,3 +173,35 @@ func TestRefreshOAuth2DoesNotOverwriteNewLoginByAnotherCommand(t *testing.T) {
 	assert.Equal(t, "login-access", saved.OAuthToken, "the other command's login stays")
 	assert.Equal(t, "login-refresh", saved.OAuthRefreshToken)
 }
+
+// Two first runs on two wikis of a farm both read no stored session: the one
+// that saves last keeps the session of the other wiki, saved first.
+func TestSaveBotSessionKeepsOtherWikisSession(t *testing.T) {
+	cfg, err := config.LoadDir(t.TempDir())
+	require.NoError(t, err)
+	account := &config.Account{Auth: config.AuthBotPassword, BotName: "Alice@bot", BotPassword: "secret", InsecureStorage: true}
+	cfg.Login("wiki", "Alice", account)
+	require.NoError(t, cfg.Save())
+
+	first, err := config.LoadDir(cfg.Dir)
+	require.NoError(t, err)
+	_, firstAccount, ok := first.ActiveAccount("wiki")
+	require.True(t, ok)
+	saveBotSession(first, Target{Name: "wiki", LoginKey: "wiki", API: "https://a.example/w/api.php"}, firstAccount, map[string]string{"s": "a"})
+
+	saveBotSession(cfg, Target{Name: "wiki", LoginKey: "wiki", API: "https://b.example/w/api.php"}, account, map[string]string{"s": "b"})
+
+	loaded, err := config.LoadDir(cfg.Dir)
+	require.NoError(t, err)
+	_, saved, ok := loaded.ActiveAccount("wiki")
+	require.True(t, ok)
+	assert.Equal(t, "https://a.example/w/api.php", saved.SessionAPI)
+	assert.Equal(t, map[string]string{"s": "a"}, saved.Cookies)
+
+	// The wiki the session belongs to replaces it.
+	saveBotSession(loaded, Target{Name: "wiki", LoginKey: "wiki", API: "https://a.example/w/api.php"}, saved, map[string]string{"s": "a2"})
+	loaded, err = config.LoadDir(cfg.Dir)
+	require.NoError(t, err)
+	_, saved, _ = loaded.ActiveAccount("wiki")
+	assert.Equal(t, map[string]string{"s": "a2"}, saved.Cookies)
+}

@@ -64,8 +64,9 @@ func newCmdLogin(f *cmdutil.Factory) *cobra.Command {
 
 			--with-token reads the token from standard input. --username logs in with a
 			password, read from MW_PASSWORD or a prompt; a name such as Alice@mybot, or
-			any name with --bot-password, is a bot password, which mw stores and uses to
-			log in again on each run, on every wiki of the site's farm. Of an
+			any name with --bot-password, is a bot password, which mw stores with its
+			session and uses to log in again when the wiki has ended the session, on
+			every wiki of the site's farm. Of an
 			account password mw stores only the session, unless --save-password is
 			given: then mw also stores the password and logs in again when the wiki
 			has ended the session. Without either, mw asks.
@@ -414,7 +415,7 @@ func passwordLogin(ctx context.Context, f *cmdutil.Factory, t cmdutil.Target, us
 		if err != nil {
 			return nil, "", fmt.Errorf("check login: %w", err)
 		}
-		return &config.Account{Auth: config.AuthBotPassword, BotName: username, BotPassword: password, Domain: domain}, u.Name, nil
+		return &config.Account{Auth: config.AuthBotPassword, BotName: username, BotPassword: password, Domain: domain, Cookies: c.Cookies(), SessionAPI: t.API}, u.Name, nil
 	}
 	asked := false
 	answer := cmdutil.LoginAnswer(ctx, ios)

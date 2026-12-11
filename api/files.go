@@ -169,13 +169,8 @@ func (c *Client) Fetch(ctx context.Context, rawURL string, w io.Writer) (string,
 	}
 	sameOrigin := c.url != nil && strings.EqualFold(req.URL.Scheme, c.url.Scheme) && strings.EqualFold(req.URL.Host, c.url.Host)
 	if sameOrigin {
-		if c.botName != "" && c.botState == 0 {
-			c.botState = 1
-			c.botErr = c.BotLogin(ctx, c.botName, c.botPassword, c.loginDomain)
-			c.botState = 2
-		}
-		if c.botErr != nil {
-			return "", c.botErr
+		if err := c.ensureLogin(ctx, false); err != nil {
+			return "", err
 		}
 	}
 	req.Header.Set("User-Agent", c.UserAgent)

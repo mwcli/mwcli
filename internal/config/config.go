@@ -98,6 +98,9 @@ type Account struct {
 	// BotName is the login name, such as Alice@mybot.
 	BotName     string `yaml:"bot_name,omitempty"`
 	BotPassword string `yaml:"bot_password,omitempty"`
+	// SessionAPI is the api.php whose session Cookies hold, for a bot
+	// password: they are sent only there, and a login replaces them.
+	SessionAPI string `yaml:"session_api,omitempty"`
 	// Password is an account password saved with --save-password, so that a
 	// session that has ended is logged in again, only at PasswordAPI, the
 	// api.php it was given to.
