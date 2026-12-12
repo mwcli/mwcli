@@ -63,8 +63,10 @@ scoop install mwcli/mw
 or with winget:
 
 ```sh
-winget install mwcli.mwcli
+winget install mw
 ```
+
+`mw` is the moniker of the package `mwcli.mwcli`; `winget install mwcli.mwcli` works too.
 
 ### Build from source
 
