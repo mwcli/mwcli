@@ -74,10 +74,94 @@ func TestIsMediaWikiRateLimited(t *testing.T) {
 	assert.True(t, isMediaWikiRateLimited(http.Header{"Mediawiki-Api-Error": {"ratelimited"}}, nil))
 	assert.True(t, isMediaWikiRateLimited(http.Header{}, []byte(`{"error":{"code":"ratelimited","info":"slow"}}`)))
 	assert.True(t, isMediaWikiRateLimited(http.Header{}, []byte(`{"errors":[{"code":"ratelimited"}]}`)))
+	assert.True(t, isMediaWikiRateLimited(http.Header{"Mediawiki-Api-Error": {"ratelimited, ratelimited"}}, []byte(`{"error":{"code":"ratelimited"},"errors":[{"code":"ratelimited"}]}`)))
+
+	// Composite errors in header or JSON must not retry.
 	assert.False(t, isMediaWikiRateLimited(http.Header{"Mediawiki-Api-Error": {"ratelimited"}}, []byte(`{"errors":[{"code":"ratelimited"},{"code":"editconflict"}]}`)))
 	assert.False(t, isMediaWikiRateLimited(http.Header{"Mediawiki-Api-Error": {"ratelimited"}}, []byte(`{"error":{"code":"editconflict"}}`)))
+	assert.False(t, isMediaWikiRateLimited(http.Header{"Mediawiki-Api-Error": {"ratelimited, badtoken"}}, []byte(`{"error":{"code":"ratelimited"}}`)))
+	assert.False(t, isMediaWikiRateLimited(http.Header{"Mediawiki-Api-Error": {"ratelimited", "badtoken"}}, []byte(`{"error":{"code":"ratelimited"}}`)))
+	assert.False(t, isMediaWikiRateLimited(http.Header{}, []byte(`{"error":{"code":"ratelimited"},"errors":[{"code":"badtoken"}]}`)))
+	assert.False(t, isMediaWikiRateLimited(http.Header{}, []byte(`{"error":{"code":"ratelimited"},"errors":[{}]}`)))
+
+	// Explicit action success payloads or non-error JSON objects must not retry.
+	assert.False(t, isMediaWikiRateLimited(http.Header{"Mediawiki-Api-Error": {"ratelimited"}}, []byte(`{"edit":{"result":"Success","newrevid":123}}`)))
+	assert.False(t, isMediaWikiRateLimited(http.Header{"Mediawiki-Api-Error": {"ratelimited"}}, []byte(`{"upload":{"result":"Success","filename":"A.png"}}`)))
+	assert.False(t, isMediaWikiRateLimited(http.Header{"Mediawiki-Api-Error": {"ratelimited"}}, []byte(`{"edit":{"result":"Success","newrevid":123},"error":{"code":"ratelimited"}}`)))
+	assert.False(t, isMediaWikiRateLimited(http.Header{"Mediawiki-Api-Error": {"ratelimited"}}, []byte(`{"ok":true}`)))
 	assert.False(t, isMediaWikiRateLimited(http.Header{}, []byte(`{"ok":true}`)))
 	assert.False(t, isMediaWikiRateLimited(http.Header{}, nil))
+}
+
+func TestRateLimitLong429BodyInspection(t *testing.T) {
+	pad := strings.Repeat("x", 1500)
+
+	t.Run("long pure ratelimited retries and keeps displayed body capped", func(t *testing.T) {
+		calls := 0
+		longJSON := `{"error":{"info":"` + pad + `","code":"ratelimited"}}`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(longJSON))
+		}))
+		defer srv.Close()
+
+		c, err := New(srv.URL+"/w/api.php", WithRateLimitRetries(1))
+		require.NoError(t, err)
+		c.sleep = func(context.Context, time.Duration) error { return nil }
+		_, err = c.Raw(context.Background(), http.MethodPost, url.Values{"action": {"edit"}})
+		var he *HTTPError
+		require.ErrorAs(t, err, &he)
+		assert.Equal(t, 2, calls)
+		assert.LessOrEqual(t, len(he.Body), maxHTTPErrorBodyBytes)
+	})
+
+	t.Run("long composite error past 1024 bytes does not retry", func(t *testing.T) {
+		calls := 0
+		longJSON := `{"error":{"info":"` + pad + `","code":"ratelimited"},"errors":[{"code":"badtoken"}]}`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("MediaWiki-API-Error", "ratelimited")
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(longJSON))
+		}))
+		defer srv.Close()
+
+		c, err := New(srv.URL+"/w/api.php", WithRateLimitRetries(3))
+		require.NoError(t, err)
+		c.sleep = func(context.Context, time.Duration) error { return nil }
+		_, err = c.Raw(context.Background(), http.MethodPost, url.Values{"action": {"edit"}})
+		var he *HTTPError
+		require.ErrorAs(t, err, &he)
+		assert.Equal(t, 1, calls)
+	})
+
+	t.Run("truncated body over inspection limit does not retry", func(t *testing.T) {
+		calls := 0
+		hugeJSON := `{"error":{"info":"` + strings.Repeat("y", maxRateLimitInspectBytes+200) + `","code":"ratelimited"}}`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("MediaWiki-API-Error", "ratelimited")
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(hugeJSON))
+		}))
+		defer srv.Close()
+
+		c, err := New(srv.URL+"/w/api.php", WithRateLimitRetries(3))
+		require.NoError(t, err)
+		c.sleep = func(context.Context, time.Duration) error { return nil }
+		_, err = c.Raw(context.Background(), http.MethodPost, url.Values{"action": {"edit"}})
+		var he *HTTPError
+		require.ErrorAs(t, err, &he)
+		assert.Equal(t, 1, calls)
+		assert.LessOrEqual(t, len(he.Body), maxHTTPErrorBodyBytes)
+	})
 }
 
 func TestHTTPErrorFormatting429(t *testing.T) {

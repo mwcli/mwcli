@@ -322,7 +322,8 @@ type HTTPError struct {
 	Status     string
 	Body       string
 	// RetryAfter is the parsed Retry-After duration when present and > 0.
-	RetryAfter time.Duration
+	RetryAfter    time.Duration
+	mwRateLimited bool
 }
 
 func (e *HTTPError) Error() string {
@@ -377,8 +378,7 @@ func (c *Client) Raw(ctx context.Context, method string, params url.Values) ([]b
 		if err != nil {
 			var he *HTTPError
 			if errors.As(err, &he) && he.StatusCode == http.StatusTooManyRequests {
-				mwRL := isMediaWikiRateLimited(header, []byte(he.Body))
-				retried, werr := c.waitRateLimit(ctx, http.StatusTooManyRequests, method, mwRL, header, rateRetry)
+				retried, werr := c.waitRateLimit(ctx, http.StatusTooManyRequests, method, he.mwRateLimited, header, rateRetry)
 				if werr != nil {
 					return nil, werr
 				}
@@ -513,46 +513,73 @@ func isSafeMethod(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead
 }
 
-// isRateLimitedBody inspects a MediaWiki API JSON response body for errors.
-// It returns matched=true only when every reported error has code
-// "ratelimited", and hasOtherError=true when any non-ratelimited error exists.
-func isRateLimitedBody(body []byte) (matched, hasOtherError bool) {
-	var envelope struct {
-		Error  *struct{ Code string }  `json:"error"`
-		Errors []struct{ Code string } `json:"errors"`
-	}
-	if len(bytes.TrimSpace(body)) == 0 || json.Unmarshal(body, &envelope) != nil {
-		return false, false
-	}
-	if envelope.Error != nil && envelope.Error.Code != "" {
-		if envelope.Error.Code == "ratelimited" {
-			return true, false
-		}
-		return false, true
-	}
-	if len(envelope.Errors) > 0 {
-		for _, e := range envelope.Errors {
-			if e.Code != "ratelimited" {
-				return false, true
+const (
+	maxHTTPErrorBodyBytes    = 1024
+	maxRateLimitInspectBytes = 64 << 10
+)
+
+var actionResultKeys = []string{"edit", "upload", "move", "delete", "rollback", "block", "unblock"}
+
+// isMediaWikiRateLimited reports whether an Action API response signals only
+// MediaWiki's official ratelimited error, with no write/action result payload
+// and no other error code in either the JSON body or MediaWiki-API-Error
+// headers.
+func isMediaWikiRateLimited(h http.Header, body []byte) bool {
+	var codes []string
+	if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 {
+		var rawObj map[string]json.RawMessage
+		if json.Unmarshal(trimmed, &rawObj) == nil && rawObj != nil {
+			// Never retry when the response contains an explicit action result.
+			for _, key := range actionResultKeys {
+				if _, exists := rawObj[key]; exists {
+					return false
+				}
+			}
+			var jsonCodes int
+			if rawErr, ok := rawObj["error"]; ok && len(bytes.TrimSpace(rawErr)) > 0 && string(bytes.TrimSpace(rawErr)) != "null" {
+				var single struct{ Code string }
+				if json.Unmarshal(rawErr, &single) != nil || single.Code == "" {
+					return false
+				}
+				codes = append(codes, single.Code)
+				jsonCodes++
+			}
+			if rawErrs, ok := rawObj["errors"]; ok && len(bytes.TrimSpace(rawErrs)) > 0 && string(bytes.TrimSpace(rawErrs)) != "null" {
+				var many []struct{ Code string }
+				if json.Unmarshal(rawErrs, &many) != nil {
+					return false
+				}
+				for _, item := range many {
+					if item.Code == "" {
+						return false
+					}
+					codes = append(codes, item.Code)
+					jsonCodes++
+				}
+			}
+			// A valid JSON object with no error codes (e.g., query result) must
+			// not be retried solely because of a header.
+			if jsonCodes == 0 {
+				return false
 			}
 		}
-		return true, false
 	}
-	return false, false
-}
-
-// isMediaWikiRateLimited reports whether an Action API response signals
-// MediaWiki's official ratelimited error via JSON error code or the
-// MediaWiki-API-Error header, without mixing in any other error code.
-func isMediaWikiRateLimited(h http.Header, body []byte) bool {
-	matched, hasOther := isRateLimitedBody(body)
-	if hasOther {
+	for _, val := range h.Values("MediaWiki-API-Error") {
+		for _, part := range strings.Split(val, ",") {
+			if code := strings.TrimSpace(part); code != "" {
+				codes = append(codes, code)
+			}
+		}
+	}
+	if len(codes) == 0 {
 		return false
 	}
-	if matched {
-		return true
+	for _, code := range codes {
+		if !strings.EqualFold(code, "ratelimited") {
+			return false
+		}
 	}
-	return strings.EqualFold(strings.TrimSpace(h.Get("MediaWiki-API-Error")), "ratelimited")
+	return true
 }
 
 func (c *Client) canRetryHTTP429(method string, mwRateLimited bool) bool {
@@ -693,8 +720,21 @@ func newHTTPErrorAt(resp *http.Response, now time.Time) *HTTPError {
 	}
 	switch {
 	case !strings.Contains(resp.Header.Get("Content-Type"), "html"):
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		e.Body = strings.TrimSpace(string(b))
+		if resp.StatusCode == http.StatusTooManyRequests {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, maxRateLimitInspectBytes+1))
+			truncated := len(b) > maxRateLimitInspectBytes
+			display := b
+			if len(display) > maxHTTPErrorBodyBytes {
+				display = display[:maxHTTPErrorBodyBytes]
+			}
+			e.Body = strings.TrimSpace(string(display))
+			if !truncated {
+				e.mwRateLimited = isMediaWikiRateLimited(resp.Header, b)
+			}
+		} else {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, maxHTTPErrorBodyBytes))
+			e.Body = strings.TrimSpace(string(b))
+		}
 	case resp.StatusCode == http.StatusTooManyRequests:
 		// Error() adds the rate-limit message, so avoid repeating it here.
 		e.Body = "HTML error page"

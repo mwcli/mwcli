@@ -247,8 +247,7 @@ func (c *Client) multipartWithRetry(ctx context.Context, params url.Values, fiel
 		if err != nil {
 			var he *HTTPError
 			if errors.As(err, &he) && he.StatusCode == http.StatusTooManyRequests {
-				mwRL := isMediaWikiRateLimited(header, []byte(he.Body))
-				retried, werr := c.waitRateLimit(ctx, http.StatusTooManyRequests, http.MethodPost, mwRL, header, rateRetry)
+				retried, werr := c.waitRateLimit(ctx, http.StatusTooManyRequests, http.MethodPost, he.mwRateLimited, header, rateRetry)
 				if werr != nil {
 					return nil, werr
 				}
