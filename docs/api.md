@@ -20,6 +20,14 @@ mw api action=query prop=revisions titles=Sandbox rvprop='ids|timestamp|user' rv
 
 mw sends `maxlag=5` with every request, as Wikimedia asks of tools: while the wiki's database replicas lag more than 5 seconds, the wiki refuses the request before doing anything. mw then waits as long as the wiki's `Retry-After` says (5 seconds when it says nothing), prints a line on standard error, and sends the request again, up to 5 times; then the `maxlag` error is reported. Ctrl-C stops the wait. A wiki without replicas never refuses. With `mw api`, a `maxlag=N` parameter of your own replaces the default.
 
+## Rate limits
+
+When a wiki reports MediaWiki's official `ratelimited` error on an Action API or upload request (either HTTP 200 or HTTP 429, identified by `MediaWiki-API-Error: ratelimited` or JSON `error.code="ratelimited"` without other error codes mixed in), or when a wiki or proxy answers HTTP 429 (`Too Many Requests`), mw reads `Retry-After` (seconds or an HTTP date, rounded up to whole seconds) and retries up to `--retry` times (default `3`), printing each wait to standard error. When `Retry-After` is absent, zero, in the past or invalid, mw waits `5s`, `10s`, `20s`, `40s`, then `60s` for each further attempt. A single `Retry-After` longer than `60s` fails immediately with exit status 1 and reports the wait. Ctrl-C stops the wait (exit status 130). HTTP 200 `ratelimited` and HTTP 429 share the same retry counter and backoff; `maxlag` retries are counted separately.
+
+By default, mw retries MediaWiki `ratelimited` responses (including `POST` and upload requests when no other error code is present), and generic HTTP 429 responses on `GET` and `HEAD` requests. Generic HTTP 429 responses on `POST`, `PUT`, `DELETE`, `PATCH` and upload requests (without MediaWiki's `ratelimited` error) are not retried unless you pass `--retry N` explicitly, as repeating them could apply an edit or upload twice. Pass `--retry 0` to disable rate-limit retries. Network errors, timeouts, 499 and 5xx responses are never retried automatically.
+
+API discovery for a wiki that was not added keeps zero rate-limit retries so probing candidate URLs does not accumulate waits. On a REST request, intermediate 429 response bodies are discarded and only the final response body is printed to standard output.
+
 ## REST API
 
 A first argument that starts with `/` is a path of the wiki's REST API, under the `rest.php` next to its `api.php`, such as `https://www.mediawiki.org/w/rest.php/v1/page/MediaWiki/bare`. The path may have a query, and an escaped character such as `%2F` in a title stays as it is.

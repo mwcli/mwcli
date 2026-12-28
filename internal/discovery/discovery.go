@@ -69,6 +69,8 @@ func Find(ctx context.Context, target string) (*config.Site, error) {
 }
 
 func probe(ctx context.Context, apiURL string) (*config.Site, error) {
+	// Keep api.New's zero HTTP 429 retries while probing candidate URLs so waits
+	// do not accumulate during discovery.
 	c, err := api.New(apiURL, api.WithUserAgent(build.UserAgent()))
 	if err != nil {
 		return nil, err

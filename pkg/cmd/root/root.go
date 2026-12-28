@@ -31,11 +31,24 @@ func NewCmdRoot(f *cmdutil.Factory) *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Version:       build.Version,
+		PersistentPreRunE: func(c *cobra.Command, args []string) error {
+			if f.Retry < 0 {
+				return cmdutil.FlagErrorf("invalid --retry value %d: must be 0 or greater", f.Retry)
+			}
+			f.RetryExplicit = c.Flags().Changed("retry") || c.Root().PersistentFlags().Changed("retry")
+			return nil
+		},
 	}
 	cmd.SetVersionTemplate(versionCmd.Format(build.Version, build.Date))
 	cmd.SetOut(f.IOStreams.Out)
 	cmd.SetErr(f.IOStreams.ErrOut)
 	cmd.Flags().Bool("version", false, "Show mw version")
+	cmd.PersistentFlags().IntVar(
+		&f.Retry,
+		"retry",
+		cmdutil.DefaultRetry,
+		"Maximum retries for rate-limited responses (HTTP 429 and MediaWiki API ratelimited). Setting this explicitly also enables retries for generic HTTP 429 write requests that may be applied twice",
+	)
 	cmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
 		return &cmdutil.FlagError{Err: err}
 	})

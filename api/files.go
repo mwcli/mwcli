@@ -163,39 +163,60 @@ func (c *Client) normalizeFileURL(raw string) string {
 // Fetch downloads rawURL, such as the URL of a file, into w and returns the
 // SHA-1 of what it wrote, in hex. Credentials go only to the API's origin.
 func (c *Client) Fetch(ctx context.Context, rawURL string, w io.Writer) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	// Parse once to check origin before the retry loop.
+	checkReq, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", err
 	}
-	sameOrigin := c.url != nil && strings.EqualFold(req.URL.Scheme, c.url.Scheme) && strings.EqualFold(req.URL.Host, c.url.Host)
+	sameOrigin := c.url != nil && strings.EqualFold(checkReq.URL.Scheme, c.url.Scheme) && strings.EqualFold(checkReq.URL.Host, c.url.Host)
 	if sameOrigin {
 		if err := c.ensureLogin(ctx, false); err != nil {
 			return "", err
 		}
 	}
-	req.Header.Set("User-Agent", c.UserAgent)
-	if sameOrigin {
-		if c.Token != "" {
-			req.Header.Set("Authorization", "Bearer "+c.Token)
-		}
-		if c.oauth1 != nil {
-			c.oauth1.sign(req, nil)
-		}
-	}
 	// Large files may take longer than the API request timeout; ctx cancels them.
 	hc := *c.http
 	hc.Timeout = 0
-	resp, err := hc.Do(req)
-	if err != nil {
-		return "", err
+	for rateRetry := 0; ; {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("User-Agent", c.UserAgent)
+		if sameOrigin {
+			if c.Token != "" {
+				req.Header.Set("Authorization", "Bearer "+c.Token)
+			}
+			if c.oauth1 != nil {
+				c.oauth1.sign(req, nil)
+			}
+		}
+		resp, err := hc.Do(req)
+		if err != nil {
+			return "", err
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if wait, ok := c.rateLimitDelay(http.StatusTooManyRequests, http.MethodGet, false, resp.Header, rateRetry); ok {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				if err := c.sleepRateLimit(ctx, http.StatusTooManyRequests, wait, rateRetry); err != nil {
+					return "", err
+				}
+				rateRetry++
+				continue
+			}
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			he := c.newHTTPError(resp)
+			resp.Body.Close()
+			return "", he
+		}
+		h := sha1.New()
+		_, err = io.Copy(io.MultiWriter(w, h), resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(h.Sum(nil)), nil
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", &HTTPError{StatusCode: resp.StatusCode, Status: resp.Status}
-	}
-	h := sha1.New()
-	if _, err := io.Copy(io.MultiWriter(w, h), resp.Body); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }

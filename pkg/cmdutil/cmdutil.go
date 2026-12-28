@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -33,15 +34,22 @@ type Factory struct {
 	Find func(ctx context.Context, target string) (*config.Site, error)
 	// Cache returns the API cache; nil loads it from its directory.
 	Cache func() *apicache.Cache
+	// Retry is the maximum HTTP 429 retries (--retry); RetryExplicit reports
+	// whether --retry was passed on the command line.
+	Retry         int
+	RetryExplicit bool
 
 	last  *Target
 	cache *apicache.Cache
 }
 
+// DefaultRetry is the default value of the CLI --retry flag.
+const DefaultRetry = 3
+
 // New returns the factory for the running process.
 func New() *Factory {
 	var cached *config.Config
-	f := &Factory{IOStreams: iostreams.System(), Browse: OpenBrowser, Find: discovery.Find}
+	f := &Factory{IOStreams: iostreams.System(), Browse: OpenBrowser, Find: discovery.Find, Retry: DefaultRetry}
 	f.Config = func() (*config.Config, error) {
 		if cached != nil {
 			return cached, nil
@@ -186,6 +194,9 @@ func (f *Factory) Hint(err error) error {
 	}
 	t := *f.last
 	var he *api.HTTPError
+	if errors.As(err, &he) && he.StatusCode == http.StatusTooManyRequests {
+		return err
+	}
 	if !errors.As(err, &he) && !strings.Contains(err.Error(), "decode API response") {
 		return err
 	}
@@ -225,11 +236,11 @@ func (f *Factory) Client(ctx context.Context, cfg *config.Config, t Target) (*ap
 		if err := RefreshOAuth2IfNeeded(ctx, cfg, t, src.Account); err != nil {
 			return nil, false, err
 		}
-		if err := RenewSessionIfNeeded(ctx, f.IOStreams, cfg, t, src.Account); err != nil {
+		if err := f.RenewSessionIfNeeded(ctx, cfg, t, src.Account); err != nil {
 			return nil, false, err
 		}
 	}
-	opts := ClientOptions(src.Account)
+	opts := f.ClientOptions(src.Account)
 	// The session of a bot password is kept for one api.php of the farm, the
 	// one it was made at, so that the wikis of a farm do not replace it in turn.
 	if ok && !src.FromEnv && src.Account.Auth == config.AuthBotPassword && (src.Account.SessionAPI == "" || src.Account.SessionAPI == t.API) {
@@ -325,10 +336,20 @@ func saveRefreshedToken(dir, key string, before, account *config.Account) error 
 // other wikis of its farm. What the wiki asks for after the password, such as
 // a two-factor code, is asked at a prompt.
 func RenewSessionIfNeeded(ctx context.Context, ios *iostreams.IOStreams, cfg *config.Config, t Target, account *config.Account) error {
+	return renewSessionIfNeeded(ctx, ios, cfg, t, account, NewClient)
+}
+
+// RenewSessionIfNeeded renews a saved-password session using the factory's
+// client options, including --retry.
+func (f *Factory) RenewSessionIfNeeded(ctx context.Context, cfg *config.Config, t Target, account *config.Account) error {
+	return renewSessionIfNeeded(ctx, f.IOStreams, cfg, t, account, f.NewClient)
+}
+
+func renewSessionIfNeeded(ctx context.Context, ios *iostreams.IOStreams, cfg *config.Config, t Target, account *config.Account, makeClient func(string, *config.Account) (*api.Client, error)) error {
 	if account == nil || account.Auth != config.AuthSession || account.Password == "" || account.PasswordAPI != t.API {
 		return nil
 	}
-	c, err := NewClient(t.API, account)
+	c, err := makeClient(t.API, account)
 	if err != nil {
 		return err
 	}
@@ -336,7 +357,7 @@ func RenewSessionIfNeeded(ctx context.Context, ios *iostreams.IOStreams, cfg *co
 		// A live session, or an error the command will meet too.
 		return nil
 	}
-	fresh, err := NewClient(t.API, nil)
+	fresh, err := makeClient(t.API, nil)
 	if err != nil {
 		return err
 	}
@@ -504,6 +525,33 @@ func loginKey(t Target) string {
 // authenticated with account when it is not nil.
 func NewClient(apiURL string, account *config.Account) (*api.Client, error) {
 	return newClient(apiURL, account, ClientOptions(account))
+}
+
+// NewClient returns an API client configured with the factory's options,
+// including --retry and stderr retry notifications.
+func (f *Factory) NewClient(apiURL string, account *config.Account) (*api.Client, error) {
+	return newClient(apiURL, account, f.ClientOptions(account))
+}
+
+// ClientOptions returns API client options for account with the factory's
+// HTTP 429 retry settings and stderr progress output.
+func (f *Factory) ClientOptions(account *config.Account) []api.Option {
+	opts := ClientOptions(account)
+	errOut := io.Writer(os.Stderr)
+	if f.IOStreams != nil && f.IOStreams.ErrOut != nil {
+		errOut = f.IOStreams.ErrOut
+	}
+	return append(opts,
+		api.WithRateLimitRetries(f.Retry),
+		api.WithRateLimitRetryWrites(f.RetryExplicit && f.Retry > 0),
+		api.OnRateLimit(func(statusCode int, wait time.Duration, attempt, maxRetries int) {
+			if statusCode == http.StatusTooManyRequests {
+				fmt.Fprintf(errOut, "HTTP 429: rate limited. Retrying in %s (%d/%d)...\n", wait, attempt, maxRetries)
+				return
+			}
+			fmt.Fprintf(errOut, "MediaWiki API rate limited. Retrying in %s (%d/%d)...\n", wait, attempt, maxRetries)
+		}),
+	)
 }
 
 // newClient adds to opts the stored session of a bot password, when it is the
