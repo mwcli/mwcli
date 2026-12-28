@@ -721,14 +721,14 @@ func newHTTPErrorAt(resp *http.Response, now time.Time) *HTTPError {
 	switch {
 	case !strings.Contains(resp.Header.Get("Content-Type"), "html"):
 		if resp.StatusCode == http.StatusTooManyRequests {
-			b, _ := io.ReadAll(io.LimitReader(resp.Body, maxRateLimitInspectBytes+1))
+			b, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRateLimitInspectBytes+1))
 			truncated := len(b) > maxRateLimitInspectBytes
 			display := b
 			if len(display) > maxHTTPErrorBodyBytes {
 				display = display[:maxHTTPErrorBodyBytes]
 			}
 			e.Body = strings.TrimSpace(string(display))
-			if !truncated {
+			if readErr == nil && !truncated {
 				e.mwRateLimited = isMediaWikiRateLimited(resp.Header, b)
 			}
 		} else {

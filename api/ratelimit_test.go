@@ -162,6 +162,47 @@ func TestRateLimitLong429BodyInspection(t *testing.T) {
 		assert.Equal(t, 1, calls)
 		assert.LessOrEqual(t, len(he.Body), maxHTTPErrorBodyBytes)
 	})
+
+	t.Run("partial body read error does not retry POST", func(t *testing.T) {
+		calls := 0
+		c, err := New("http://example.invalid/w/api.php", WithRateLimitRetries(3))
+		require.NoError(t, err)
+		c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Status:     "429 Too Many Requests",
+				Header: http.Header{
+					"Content-Type":        {"application/json"},
+					"MediaWiki-API-Error": {"ratelimited"},
+					"Retry-After":         {"1"},
+				},
+				Body:    io.NopCloser(&partialErrReader{data: []byte(`{"error":{"code":"ratelimited"`), err: io.ErrUnexpectedEOF}),
+				Request: r,
+			}, nil
+		})
+		c.sleep = func(context.Context, time.Duration) error { return nil }
+		_, err = c.Raw(context.Background(), http.MethodPost, url.Values{"action": {"edit"}})
+		var he *HTTPError
+		require.ErrorAs(t, err, &he)
+		assert.False(t, he.mwRateLimited)
+		assert.Equal(t, 1, calls)
+	})
+}
+
+type partialErrReader struct {
+	data []byte
+	sent bool
+	err  error
+}
+
+func (r *partialErrReader) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		n := copy(p, r.data)
+		return n, r.err
+	}
+	return 0, r.err
 }
 
 func TestHTTPErrorFormatting429(t *testing.T) {
