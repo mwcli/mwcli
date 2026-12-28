@@ -20,6 +20,14 @@ mw api action=query prop=revisions titles=Sandbox rvprop='ids|timestamp|user' rv
 
 mw sends `maxlag=5` with every request, as Wikimedia asks of tools: while the wiki's database replicas lag more than 5 seconds, the wiki refuses the request before doing anything. mw then waits as long as the wiki's `Retry-After` says (5 seconds when it says nothing), prints a line on standard error, and sends the request again, up to 5 times; then the `maxlag` error is reported. Ctrl-C stops the wait. A wiki without replicas never refuses. With `mw api`, a `maxlag=N` parameter of your own replaces the default.
 
+## Rate limits
+
+When a wiki or proxy answers HTTP 429 (`Too Many Requests`), mw reads `Retry-After` (seconds or an HTTP date, rounded up to whole seconds) and retries up to `--retry` times (default `3`), printing each wait to standard error. When `Retry-After` is absent, zero, in the past or invalid, mw waits `5s`, `10s`, `20s`, `40s`, then `60s` for each further attempt. A single `Retry-After` longer than `60s` fails immediately with exit status 1 and reports the wait. Ctrl-C stops the wait (exit status 130). `maxlag` and HTTP 429 retries are counted separately.
+
+By default, mw retries only `GET` and `HEAD` requests, plus non-safe requests whose HTTP 429 response carries the non-standard header `X-Request-Processed: false` (checked per response) showing the request was rejected before execution. General `POST`, `PUT`, `DELETE`, `PATCH` and upload requests are not retried unless you pass `--retry N` explicitly, as repeating them could apply an edit or upload twice. Pass `--retry 0` to disable HTTP 429 retries. Network errors, timeouts, 499 and 5xx responses are never retried automatically.
+
+API discovery for a wiki that was not added keeps zero HTTP 429 retries so probing candidate URLs does not accumulate waits. On a REST request, intermediate 429 response bodies are discarded and only the final response body is printed to standard output.
+
 ## REST API
 
 A first argument that starts with `/` is a path of the wiki's REST API, under the `rest.php` next to its `api.php`, such as `https://www.mediawiki.org/w/rest.php/v1/page/MediaWiki/bare`. The path may have a query, and an escaped character such as `%2F` in a title stays as it is.

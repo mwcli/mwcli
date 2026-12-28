@@ -103,17 +103,17 @@ func oauth2WebLogin(ctx context.Context, f *cmdutil.Factory, t cmdutil.Target, c
 		if result.err != nil {
 			return nil, "", result.err
 		}
-		return oauth2Exchange(ctx, conf, verifier, result.code, t)
+		return oauth2Exchange(ctx, f, conf, verifier, result.code, t)
 	}
 }
 
-func oauth2Exchange(ctx context.Context, conf *oauth2.Config, verifier, code string, t cmdutil.Target) (*config.Account, string, error) {
+func oauth2Exchange(ctx context.Context, f *cmdutil.Factory, conf *oauth2.Config, verifier, code string, t cmdutil.Target) (*config.Account, string, error) {
 	token, err := conf.Exchange(cmdutil.WithUserAgent(ctx), code, oauth2.VerifierOption(verifier))
 	if err != nil {
 		return nil, "", fmt.Errorf("exchange OAuth code: %w", err)
 	}
 	account := &config.Account{Auth: config.AuthOAuth2, OAuthToken: token.AccessToken, OAuthRefreshToken: token.RefreshToken, OAuthExpiry: token.Expiry}
-	c, err := cmdutil.NewClient(t.API, account)
+	c, err := f.NewClient(t.API, account)
 	if err != nil {
 		return nil, "", err
 	}

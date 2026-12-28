@@ -108,7 +108,7 @@ func (c *Client) Upload(ctx context.Context, filename string, r io.ReaderAt, siz
 		return true
 	}
 	if size <= chunk {
-		body, err := c.multipart(ctx, final, "file", filename, io.NewSectionReader(r, 0, size), size)
+		body, err := c.multipartWithRetry(ctx, final, "file", filename, r, 0, size)
 		if err == nil {
 			if opts.Progress != nil {
 				opts.Progress(size, size)
@@ -131,7 +131,7 @@ func (c *Client) Upload(ctx context.Context, filename string, r io.ReaderAt, siz
 		if filekey != "" {
 			params.Set("filekey", filekey)
 		}
-		body, err := c.multipart(ctx, params, "chunk", filename, io.NewSectionReader(r, offset, n), n)
+		body, err := c.multipartWithRetry(ctx, params, "chunk", filename, r, offset, n)
 		if err != nil && shrink(err, n) {
 			continue
 		}
@@ -238,13 +238,35 @@ func warningText(raw json.RawMessage) string {
 	return ""
 }
 
+// multipartWithRetry calls multipart with a fresh SectionReader on each
+// attempt, retrying HTTP 429 responses when permitted by policy.
+func (c *Client) multipartWithRetry(ctx context.Context, params url.Values, field, filename string, r io.ReaderAt, offset, n int64) ([]byte, error) {
+	for rateRetry := 0; ; {
+		body, header, err := c.multipart(ctx, params, field, filename, io.NewSectionReader(r, offset, n), n)
+		if err != nil {
+			var he *HTTPError
+			if errors.As(err, &he) && he.StatusCode == http.StatusTooManyRequests {
+				retried, werr := c.waitRateLimit(ctx, http.MethodPost, header, rateRetry)
+				if werr != nil {
+					return nil, werr
+				}
+				if retried {
+					rateRetry++
+					continue
+				}
+			}
+		}
+		return body, err
+	}
+}
+
 // multipart POSTs params with n bytes of r as the file field and returns the
-// response body. An API error is returned in the body, not as an error. The
-// body is streamed with its Content-Length, as some servers in front of PHP
-// do not pass on a chunked request body. It sends no maxlag: a request
-// refused for lag could not be sent again, as r is read as it goes; the final
-// publish of a stashed file goes through Raw and has maxlag.
-func (c *Client) multipart(ctx context.Context, params url.Values, field, filename string, r io.Reader, n int64) ([]byte, error) {
+// response body and headers. An API error is returned in the body, not as an
+// error. The body is streamed with its Content-Length, as some servers in
+// front of PHP do not pass on a chunked request body. It sends no maxlag: a
+// request refused for lag could not be sent again, as r is read as it goes;
+// the final publish of a stashed file goes through Raw and has maxlag.
+func (c *Client) multipart(ctx context.Context, params url.Values, field, filename string, r io.Reader, n int64) ([]byte, http.Header, error) {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	fields := withJSON(params)
@@ -256,16 +278,16 @@ func (c *Client) multipart(ctx context.Context, params url.Values, field, filena
 	for _, k := range keys {
 		for _, v := range fields[k] {
 			if err := mw.WriteField(k, v); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
 	if _, err := mw.CreateFormFile(field, filename); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	headLen := buf.Len()
 	if err := mw.Close(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	all := buf.Bytes()
 	head, tail := all[:headLen], all[headLen:]
@@ -273,7 +295,7 @@ func (c *Client) multipart(ctx context.Context, params url.Values, field, filena
 	u := *c.url
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), body)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	req.ContentLength = int64(len(head)) + n + int64(len(tail))
 	req.Header.Set("Content-Type", mw.FormDataContentType())
@@ -289,13 +311,14 @@ func (c *Client) multipart(ctx context.Context, params url.Values, field, filena
 	hc.Timeout = 0
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, newHTTPError(resp)
+		return nil, resp.Header, c.newHTTPError(resp)
 	}
-	return io.ReadAll(resp.Body)
+	b, err := io.ReadAll(resp.Body)
+	return b, resp.Header, err
 }
 
 // exactReader reads n bytes of r and fails if r ends sooner, such as a file

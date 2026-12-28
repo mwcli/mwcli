@@ -119,7 +119,7 @@ func oauth1WebLogin(ctx context.Context, f *cmdutil.Factory, t cmdutil.Target, c
 		return nil, "", errors.New("wiki returned incomplete OAuth access credentials")
 	}
 	account := &config.Account{Auth: config.AuthOAuth1, ConsumerKey: consumerKey, ConsumerSecret: consumerSecret, AccessToken: access.Token, AccessSecret: access.Secret}
-	c, err := cmdutil.NewClient(t.API, account)
+	c, err := f.NewClient(t.API, account)
 	if err != nil {
 		return nil, "", err
 	}

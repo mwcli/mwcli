@@ -121,7 +121,7 @@ func statusRun(ctx context.Context, f *cmdutil.Factory, opts *statusOptions) err
 			if opts.active && !e.active {
 				continue
 			}
-			if !printEntry(ctx, cfg, ios.Out, ios, e, opts.showToken) {
+			if !printEntry(ctx, f, cfg, ios.Out, ios, e, opts.showToken) {
 				failed = true
 			}
 		}
@@ -132,18 +132,18 @@ func statusRun(ctx context.Context, f *cmdutil.Factory, opts *statusOptions) err
 	return nil
 }
 
-func printEntry(ctx context.Context, cfg *config.Config, w io.Writer, ios *iostreams.IOStreams, e entry, showToken bool) bool {
+func printEntry(ctx context.Context, f *cmdutil.Factory, cfg *config.Config, w io.Writer, ios *iostreams.IOStreams, e entry, showToken bool) bool {
 	if err := cmdutil.RefreshOAuth2IfNeeded(ctx, cfg, cmdutil.Target{Name: e.host, API: e.api}, e.account); err != nil {
 		fmt.Fprintf(w, "  %s Failed to refresh OAuth 2 token for %s account %s (%s)\n", ios.FailureIcon(), e.host, e.user, e.source)
 		fmt.Fprintf(w, "  - Check failed: %v\n", err)
 		return false
 	}
-	if err := cmdutil.RenewSessionIfNeeded(ctx, ios, cfg, cmdutil.Target{Name: e.host, LoginKey: e.host, API: e.api}, e.account); err != nil {
+	if err := f.RenewSessionIfNeeded(ctx, cfg, cmdutil.Target{Name: e.host, LoginKey: e.host, API: e.api}, e.account); err != nil {
 		fmt.Fprintf(w, "  %s Failed to log in again to %s account %s (%s)\n", ios.FailureIcon(), e.host, e.user, e.source)
 		fmt.Fprintf(w, "  - Check failed: %v\n", err)
 		return false
 	}
-	c, err := cmdutil.NewClient(e.api, e.account)
+	c, err := f.NewClient(e.api, e.account)
 	var u *api.UserInfo
 	if err == nil {
 		u, err = c.User(ctx)

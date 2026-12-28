@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	mwapi "github.com/mwcli/mwcli/api"
 	"github.com/mwcli/mwcli/pkg/cmdutil"
 )
 
@@ -126,6 +127,9 @@ func runREST(ctx context.Context, f *cmdutil.Factory, path string, opts *options
 		}
 	}
 	if !ok {
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return mwapi.RateLimitError(resp.Status, resp.Header)
+		}
 		return fmt.Errorf("MediaWiki returned %s", resp.Status)
 	}
 	return nil

@@ -299,7 +299,7 @@ func tokenLogin(ctx context.Context, f *cmdutil.Factory, t cmdutil.Target, fromS
 		return nil, "", cmdutil.FlagErrorf("no access token given")
 	}
 	account := &config.Account{Auth: config.AuthOAuth2, OAuthToken: token}
-	c, err := cmdutil.NewClient(t.API, account)
+	c, err := f.NewClient(t.API, account)
 	if err != nil {
 		return nil, "", err
 	}
@@ -346,7 +346,7 @@ func oauth1Login(ctx context.Context, f *cmdutil.Factory, t cmdutil.Target, from
 		}
 	}
 	account := &config.Account{Auth: config.AuthOAuth1, ConsumerKey: keys[0], ConsumerSecret: keys[1], AccessToken: keys[2], AccessSecret: keys[3]}
-	c, err := cmdutil.NewClient(t.API, account)
+	c, err := f.NewClient(t.API, account)
 	if err != nil {
 		return nil, "", err
 	}
@@ -403,7 +403,7 @@ func passwordLogin(ctx context.Context, f *cmdutil.Factory, t cmdutil.Target, us
 	if username == "" || password == "" {
 		return nil, "", cmdutil.FlagErrorf("username and password are required")
 	}
-	c, err := cmdutil.NewClient(t.API, nil)
+	c, err := f.NewClient(t.API, nil)
 	if err != nil {
 		return nil, "", err
 	}
