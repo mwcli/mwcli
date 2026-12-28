@@ -432,6 +432,11 @@ func parseRetryAfter(h http.Header, now time.Time) (time.Duration, bool) {
 			return time.Duration(math.MaxInt64), true
 		}
 		return time.Duration(secs) * time.Second, true
+	} else if errors.Is(err, strconv.ErrRange) {
+		if raw[0] != '-' {
+			return time.Duration(math.MaxInt64), true
+		}
+		return 0, false
 	}
 	t, err := http.ParseTime(raw)
 	if err != nil {
@@ -500,26 +505,47 @@ func isRequestUnprocessed(h http.Header) bool {
 	return strings.EqualFold(strings.TrimSpace(h.Get("X-Request-Processed")), "false")
 }
 
-// waitRateLimit sleeps before retrying an HTTP 429 response when permitted by
-// policy and headers. It returns (true, nil) when the caller should retry.
-func (c *Client) waitRateLimit(ctx context.Context, method string, h http.Header, attempt int) (bool, error) {
-	if attempt >= c.rateLimitRetries {
-		return false, nil
+func (c *Client) canRetryRateLimit(method string, h http.Header) bool {
+	if isSafeMethod(method) || c.rateLimitRetryWrites {
+		return true
 	}
-	if !isSafeMethod(method) && !c.rateLimitRetryWrites && !isRequestUnprocessed(h) {
-		return false, nil
+	return method == http.MethodPost && isRequestUnprocessed(h)
+}
+
+// rateLimitDelay returns how long to wait before retrying an HTTP 429 response
+// and true when policy and headers permit another attempt.
+func (c *Client) rateLimitDelay(method string, h http.Header, attempt int) (time.Duration, bool) {
+	if attempt >= c.rateLimitRetries {
+		return 0, false
+	}
+	if !c.canRetryRateLimit(method, h) {
+		return 0, false
 	}
 	wait, ok := parseRetryAfter(h, c.currentTime())
 	if !ok || wait <= 0 {
 		wait = rateLimitBackoff(attempt)
 	}
 	if wait > MaxRateLimitWait {
-		return false, nil
+		return 0, false
 	}
+	return wait, true
+}
+
+func (c *Client) sleepRateLimit(ctx context.Context, wait time.Duration, attempt int) error {
 	if c.onRateLimit != nil {
 		c.onRateLimit(wait, attempt+1, c.rateLimitRetries)
 	}
-	if err := c.sleep(ctx, wait); err != nil {
+	return c.sleep(ctx, wait)
+}
+
+// waitRateLimit sleeps before retrying an HTTP 429 response when permitted by
+// policy and headers. It returns (true, nil) when the caller should retry.
+func (c *Client) waitRateLimit(ctx context.Context, method string, h http.Header, attempt int) (bool, error) {
+	wait, ok := c.rateLimitDelay(method, h, attempt)
+	if !ok {
+		return false, nil
+	}
+	if err := c.sleepRateLimit(ctx, wait, attempt); err != nil {
 		return false, err
 	}
 	return true, nil

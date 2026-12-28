@@ -202,7 +202,7 @@ func TestCLI429RESTAndHintCachePreservation(t *testing.T) {
 		cfg, err := config.LoadDir(dir)
 		require.NoError(t, err)
 		t.Setenv("MW_CACHE_DIR", t.TempDir())
-	cache := apicache.Load()
+		cache := apicache.Load()
 		require.NoError(t, cache.Put(u.Host, &config.Site{API: srv.URL + "/w/api.php"}))
 		f := &cmdutil.Factory{
 			Config: func() (*config.Config, error) { return cfg, nil },
@@ -230,7 +230,7 @@ func TestCLI429RESTAndHintCachePreservation(t *testing.T) {
 		cfg, err := config.LoadDir(t.TempDir())
 		require.NoError(t, err)
 		t.Setenv("MW_CACHE_DIR", t.TempDir())
-	cache := apicache.Load()
+		cache := apicache.Load()
 		require.NoError(t, cache.Put(u.Host, &config.Site{API: srv.URL + "/w/api.php"}))
 		f := &cmdutil.Factory{
 			Config: func() (*config.Config, error) { return cfg, nil },

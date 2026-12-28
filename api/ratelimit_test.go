@@ -33,6 +33,8 @@ func TestParseRetryAfter(t *testing.T) {
 		{"negative is invalid", "-3", 0, false},
 		{"invalid text", "soon", 0, false},
 		{"overflow seconds", "99999999999999999", time.Duration(math.MaxInt64), true},
+		{"overflow beyond int64", "999999999999999999999999999999", time.Duration(math.MaxInt64), true},
+		{"negative overflow beyond int64", "-999999999999999999999999999999", 0, false},
 		// http.TimeFormat drops subseconds: 12:00:02.0 - 12:00:00.5 = 1.5s -> ceil 2s.
 		{"http-date rounded up", now.Add(2 * time.Second).UTC().Format(http.TimeFormat), 2 * time.Second, true},
 		{"http-date past is valid zero", now.Add(-5 * time.Second).UTC().Format(http.TimeFormat), 0, true},
@@ -211,6 +213,7 @@ func TestRateLimitWaitCapBoundaryAndZeroBackoff(t *testing.T) {
 		{"61s rejected immediately", "61", 1, nil, true},
 		{"0 uses backoff", "0", 2, []time.Duration{5 * time.Second}, false},
 		{"overflow rejected immediately", "999999999999999999", 1, nil, true},
+		{"overflow beyond int64 rejected immediately", "999999999999999999999999999999", 1, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -336,6 +339,95 @@ func TestRateLimitPostPolicies(t *testing.T) {
 		assert.Contains(t, string(body), "Success")
 		assert.Equal(t, 2, calls)
 	})
+
+	t.Run("non-POST write methods ignore unprocessed header by default", func(t *testing.T) {
+		for _, method := range []string{http.MethodPut, http.MethodDelete, http.MethodPatch} {
+			t.Run(method, func(t *testing.T) {
+				calls := 0
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					w.Header().Set("X-Request-Processed", "false")
+					w.Header().Set("Retry-After", "1")
+					w.WriteHeader(http.StatusTooManyRequests)
+				}))
+				defer srv.Close()
+
+				c, err := New(srv.URL+"/w/api.php", WithRateLimitRetries(3))
+				require.NoError(t, err)
+				c.sleep = func(context.Context, time.Duration) error { return nil }
+				_, err = c.REST(context.Background(), method, "/v1/page/Test", nil, nil, "")
+				require.NoError(t, err)
+				assert.Equal(t, 1, calls, "default policy retries only GET/HEAD and POST with header")
+
+				calls = 0
+				c, err = New(srv.URL+"/w/api.php", WithRateLimitRetries(3), WithRateLimitRetryWrites(true))
+				require.NoError(t, err)
+				c.sleep = func(context.Context, time.Duration) error { return nil }
+				_, err = c.REST(context.Background(), method, "/v1/page/Test", nil, nil, "")
+				require.NoError(t, err)
+				assert.Equal(t, 4, calls, "explicit write retry retries %s", method)
+			})
+		}
+	})
+}
+
+type trackCloseBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *trackCloseBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRESTAndFetchClose429BodyBeforeSleep(t *testing.T) {
+	for _, kind := range []string{"REST", "Fetch"} {
+		t.Run(kind, func(t *testing.T) {
+			var firstBody *trackCloseBody
+			closedBeforeSleep := false
+			calls := 0
+			c, err := New("http://example.invalid/w/api.php", WithRateLimitRetries(1))
+			require.NoError(t, err)
+			c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					firstBody = &trackCloseBody{Reader: strings.NewReader("too many")}
+					return &http.Response{
+						StatusCode: http.StatusTooManyRequests,
+						Status:     "429 Too Many Requests",
+						Header:     http.Header{"Retry-After": {"1"}},
+						Body:       firstBody,
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Status:     "200 OK",
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+				}, nil
+			})
+			c.sleep = func(context.Context, time.Duration) error {
+				closedBeforeSleep = firstBody != nil && firstBody.closed
+				return nil
+			}
+			if kind == "REST" {
+				resp, err := c.REST(context.Background(), http.MethodGet, "/v1/page/Main", nil, nil, "")
+				require.NoError(t, err)
+				assert.Equal(t, `{"ok":true}`, string(resp.Body))
+			} else {
+				var buf bytes.Buffer
+				_, err := c.Fetch(context.Background(), "http://example.invalid/file.bin", &buf)
+				require.NoError(t, err)
+				assert.Equal(t, `{"ok":true}`, buf.String())
+			}
+			assert.True(t, closedBeforeSleep, "%s must close 429 response body before sleeping", kind)
+		})
+	}
 }
 
 func TestRESTFetchAndUploadRateLimitRetries(t *testing.T) {

@@ -196,16 +196,12 @@ func (c *Client) Fetch(ctx context.Context, rawURL string, w io.Writer) (string,
 			return "", err
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
-			header := resp.Header.Clone()
-			retried, werr := c.waitRateLimit(ctx, http.MethodGet, header, rateRetry)
-			if werr != nil {
+			if wait, ok := c.rateLimitDelay(http.MethodGet, resp.Header, rateRetry); ok {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()
-				return "", werr
-			}
-			if retried {
-				_, _ = io.Copy(io.Discard, resp.Body)
-				resp.Body.Close()
+				if err := c.sleepRateLimit(ctx, wait, rateRetry); err != nil {
+					return "", err
+				}
 				rateRetry++
 				continue
 			}

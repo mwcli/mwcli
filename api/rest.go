@@ -90,16 +90,12 @@ func (c *Client) REST(ctx context.Context, method, path string, query url.Values
 			return nil, err
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
-			header := resp.Header.Clone()
-			retried, werr := c.waitRateLimit(ctx, method, header, rateRetry)
-			if werr != nil {
+			if wait, ok := c.rateLimitDelay(method, resp.Header, rateRetry); ok {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()
-				return nil, werr
-			}
-			if retried {
-				_, _ = io.Copy(io.Discard, resp.Body)
-				resp.Body.Close()
+				if err := c.sleepRateLimit(ctx, wait, rateRetry); err != nil {
+					return nil, err
+				}
 				rateRetry++
 				continue
 			}
