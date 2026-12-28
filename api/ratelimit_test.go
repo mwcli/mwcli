@@ -70,6 +70,16 @@ func TestRateLimitBackoffSaturation(t *testing.T) {
 	assert.Equal(t, 60*time.Second, rateLimitBackoff(1000))
 }
 
+func TestIsMediaWikiRateLimited(t *testing.T) {
+	assert.True(t, isMediaWikiRateLimited(http.Header{"Mediawiki-Api-Error": {"ratelimited"}}, nil))
+	assert.True(t, isMediaWikiRateLimited(http.Header{}, []byte(`{"error":{"code":"ratelimited","info":"slow"}}`)))
+	assert.True(t, isMediaWikiRateLimited(http.Header{}, []byte(`{"errors":[{"code":"ratelimited"}]}`)))
+	assert.False(t, isMediaWikiRateLimited(http.Header{"Mediawiki-Api-Error": {"ratelimited"}}, []byte(`{"errors":[{"code":"ratelimited"},{"code":"editconflict"}]}`)))
+	assert.False(t, isMediaWikiRateLimited(http.Header{"Mediawiki-Api-Error": {"ratelimited"}}, []byte(`{"error":{"code":"editconflict"}}`)))
+	assert.False(t, isMediaWikiRateLimited(http.Header{}, []byte(`{"ok":true}`)))
+	assert.False(t, isMediaWikiRateLimited(http.Header{}, nil))
+}
+
 func TestHTTPErrorFormatting429(t *testing.T) {
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 	mkResp := func(status int, contentType, body, retryAfter string) *http.Response {
@@ -141,11 +151,13 @@ func TestRateLimitRetriesSuccessAndNotice(t *testing.T) {
 	defer srv.Close()
 
 	var waits []time.Duration
+	var codes []int
 	var attempts []int
 	var maxs []int
 	c, err := New(srv.URL+"/w/api.php",
 		WithRateLimitRetries(3),
-		OnRateLimit(func(wait time.Duration, attempt, maxRetries int) {
+		OnRateLimit(func(statusCode int, wait time.Duration, attempt, maxRetries int) {
+			codes = append(codes, statusCode)
 			attempts = append(attempts, attempt)
 			maxs = append(maxs, maxRetries)
 		}),
@@ -158,47 +170,117 @@ func TestRateLimitRetriesSuccessAndNotice(t *testing.T) {
 	assert.Equal(t, "Alice", u.Name)
 	assert.Equal(t, 3, calls)
 	assert.Equal(t, []time.Duration{10 * time.Second, 10 * time.Second}, waits)
+	assert.Equal(t, []int{429, 429}, codes)
 	assert.Equal(t, []int{1, 2}, attempts)
 	assert.Equal(t, []int{3, 3}, maxs)
 }
 
-func TestRateLimitIndependentFromMaxlag(t *testing.T) {
-	seq := []string{"429", "maxlag", "429", "maxlag", "ok"}
+func TestRateLimitSharedCounterAcross200And429(t *testing.T) {
+	seq := []string{"200rl", "429rl", "200rl", "ok"}
 	i := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		step := seq[i]
 		i++
+		w.Header().Set("Content-Type", "application/json")
 		switch step {
-		case "429":
-			w.Header().Set("Retry-After", "2")
+		case "200rl":
+			w.Header().Set("MediaWiki-API-Error", "ratelimited")
+			_, _ = w.Write([]byte(`{"error":{"code":"ratelimited","info":"slow down"}}`))
+		case "429rl":
+			w.Header().Set("MediaWiki-API-Error", "ratelimited")
 			w.WriteHeader(http.StatusTooManyRequests)
-		case "maxlag":
-			w.Header().Set("Retry-After", "1")
-			w.Header().Set("X-Database-Lag", "6")
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"error":{"code":"maxlag","info":"lag"}}`))
+			_, _ = w.Write([]byte(`{"error":{"code":"ratelimited","info":"slow down"}}`))
 		case "ok":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"query":{"userinfo":{"id":1,"name":"Bob"}}}`))
+			_, _ = w.Write([]byte(`{"edit":{"result":"Success"}}`))
 		}
 	}))
 	defer srv.Close()
 
-	var rlWaits, lagWaits []time.Duration
+	var waits []time.Duration
+	var codes []int
 	c, err := New(srv.URL+"/w/api.php",
-		WithRateLimitRetries(2),
-		OnRateLimit(func(w time.Duration, _, _ int) { rlWaits = append(rlWaits, w) }),
-		OnMaxlag(func(w time.Duration, _ string) { lagWaits = append(lagWaits, w) }),
+		WithRateLimitRetries(3),
+		OnRateLimit(func(statusCode int, wait time.Duration, _, _ int) {
+			codes = append(codes, statusCode)
+		}),
 	)
 	require.NoError(t, err)
-	c.sleep = func(context.Context, time.Duration) error { return nil }
+	c.sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
 
-	u, err := c.User(context.Background())
+	body, err := c.Raw(context.Background(), http.MethodPost, url.Values{"action": {"edit"}})
 	require.NoError(t, err)
-	assert.Equal(t, "Bob", u.Name)
-	assert.Equal(t, 5, i)
-	assert.Equal(t, []time.Duration{2 * time.Second, 2 * time.Second}, rlWaits)
-	assert.Equal(t, []time.Duration{1 * time.Second, 1 * time.Second}, lagWaits)
+	assert.Contains(t, string(body), "Success")
+	assert.Equal(t, 4, i)
+	assert.Equal(t, []int{200, 429, 200}, codes)
+	assert.Equal(t, []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}, waits)
+}
+
+func TestRateLimitMixed200And429ExhaustedAndMaxlagIndependent(t *testing.T) {
+	t.Run("exhausts shared retry budget", func(t *testing.T) {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("MediaWiki-API-Error", "ratelimited")
+			if calls%2 == 0 {
+				w.WriteHeader(http.StatusTooManyRequests)
+			}
+			_, _ = w.Write([]byte(`{"error":{"code":"ratelimited","info":"slow"}}`))
+		}))
+		defer srv.Close()
+
+		c, err := New(srv.URL+"/w/api.php", WithRateLimitRetries(3))
+		require.NoError(t, err)
+		c.sleep = func(context.Context, time.Duration) error { return nil }
+		_, err = c.Raw(context.Background(), http.MethodPost, url.Values{"action": {"edit"}})
+		var he *HTTPError
+		require.ErrorAs(t, err, &he)
+		assert.Equal(t, http.StatusTooManyRequests, he.StatusCode)
+		assert.Equal(t, 4, calls)
+	})
+
+	t.Run("independent from maxlag", func(t *testing.T) {
+		seq := []string{"200rl", "maxlag", "429", "maxlag", "ok"}
+		i := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			step := seq[i]
+			i++
+			switch step {
+			case "200rl":
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "2")
+				_, _ = w.Write([]byte(`{"error":{"code":"ratelimited","info":"slow"}}`))
+			case "429":
+				w.Header().Set("Retry-After", "2")
+				w.WriteHeader(http.StatusTooManyRequests)
+			case "maxlag":
+				w.Header().Set("Retry-After", "1")
+				w.Header().Set("X-Database-Lag", "6")
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"error":{"code":"maxlag","info":"lag"}}`))
+			case "ok":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"query":{"userinfo":{"id":1,"name":"Bob"}}}`))
+			}
+		}))
+		defer srv.Close()
+
+		var rlWaits, lagWaits []time.Duration
+		c, err := New(srv.URL+"/w/api.php",
+			WithRateLimitRetries(2),
+			OnRateLimit(func(_ int, w time.Duration, _, _ int) { rlWaits = append(rlWaits, w) }),
+			OnMaxlag(func(w time.Duration, _ string) { lagWaits = append(lagWaits, w) }),
+		)
+		require.NoError(t, err)
+		c.sleep = func(context.Context, time.Duration) error { return nil }
+
+		u, err := c.User(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, "Bob", u.Name)
+		assert.Equal(t, 5, i)
+		assert.Equal(t, []time.Duration{2 * time.Second, 2 * time.Second}, rlWaits)
+		assert.Equal(t, []time.Duration{1 * time.Second, 1 * time.Second}, lagWaits)
+	})
 }
 
 func TestRateLimitWaitCapBoundaryAndZeroBackoff(t *testing.T) {
@@ -280,7 +362,7 @@ func TestRateLimitBackoffSequenceAndCancel(t *testing.T) {
 }
 
 func TestRateLimitPostPolicies(t *testing.T) {
-	t.Run("default skips POST without header", func(t *testing.T) {
+	t.Run("default skips generic 429 POST", func(t *testing.T) {
 		calls := 0
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls++
@@ -295,17 +377,103 @@ func TestRateLimitPostPolicies(t *testing.T) {
 		assert.Equal(t, 1, calls)
 	})
 
-	t.Run("unprocessed header checked per response", func(t *testing.T) {
+	t.Run("default retries HTTP 200 ratelimited POST", func(t *testing.T) {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			if calls == 1 {
+				w.Header().Set("MediaWiki-API-Error", "ratelimited")
+				_, _ = w.Write([]byte(`{"error":{"code":"ratelimited","info":"slow"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"edit":{"result":"Success"}}`))
+		}))
+		defer srv.Close()
+		c, err := New(srv.URL+"/w/api.php", WithRateLimitRetries(3))
+		require.NoError(t, err)
+		c.sleep = func(context.Context, time.Duration) error { return nil }
+		body, err := c.Raw(context.Background(), http.MethodPost, url.Values{"action": {"edit"}})
+		require.NoError(t, err)
+		assert.Contains(t, string(body), "Success")
+		assert.Equal(t, 2, calls)
+	})
+
+	t.Run("default retries HTTP 429 with MediaWiki-API-Error header", func(t *testing.T) {
 		calls := 0
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls++
 			if calls == 1 {
-				w.Header().Set("X-Request-Processed", "false")
+				w.Header().Set("MediaWiki-API-Error", "ratelimited")
 				w.Header().Set("Retry-After", "1")
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
 			}
-			// Second 429 omits X-Request-Processed: must stop immediately.
+			_, _ = w.Write([]byte(`{"edit":{"result":"Success"}}`))
+		}))
+		defer srv.Close()
+		c, err := New(srv.URL+"/w/api.php", WithRateLimitRetries(3))
+		require.NoError(t, err)
+		c.sleep = func(context.Context, time.Duration) error { return nil }
+		body, err := c.Raw(context.Background(), http.MethodPost, url.Values{"action": {"edit"}})
+		require.NoError(t, err)
+		assert.Contains(t, string(body), "Success")
+		assert.Equal(t, 2, calls)
+	})
+
+	t.Run("default retries HTTP 429 with JSON ratelimited code", func(t *testing.T) {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":{"code":"ratelimited","info":"slow"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"edit":{"result":"Success"}}`))
+		}))
+		defer srv.Close()
+		c, err := New(srv.URL+"/w/api.php", WithRateLimitRetries(3))
+		require.NoError(t, err)
+		c.sleep = func(context.Context, time.Duration) error { return nil }
+		body, err := c.Raw(context.Background(), http.MethodPost, url.Values{"action": {"edit"}})
+		require.NoError(t, err)
+		assert.Contains(t, string(body), "Success")
+		assert.Equal(t, 2, calls)
+	})
+
+	t.Run("composite error with other code does not retry", func(t *testing.T) {
+		for _, status := range []int{http.StatusOK, http.StatusTooManyRequests} {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("MediaWiki-API-Error", "ratelimited")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"errors":[{"code":"ratelimited"},{"code":"editconflict"}]}`))
+			}))
+			c, err := New(srv.URL+"/w/api.php", WithRateLimitRetries(3))
+			require.NoError(t, err)
+			c.sleep = func(context.Context, time.Duration) error { return nil }
+			_, _ = c.Raw(context.Background(), http.MethodPost, url.Values{"action": {"edit"}})
+			srv.Close()
+			assert.Equal(t, 1, calls, "status %d composite error must not retry", status)
+		}
+	})
+
+	t.Run("MediaWiki ratelimited checked per response", func(t *testing.T) {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls == 1 {
+				w.Header().Set("MediaWiki-API-Error", "ratelimited")
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			// Second 429 is a generic 429: must stop immediately on POST.
 			w.Header().Set("Retry-After", "1")
 			w.WriteHeader(http.StatusTooManyRequests)
 		}))
@@ -319,7 +487,7 @@ func TestRateLimitPostPolicies(t *testing.T) {
 		assert.Equal(t, 2, calls)
 	})
 
-	t.Run("explicit write retries enabled", func(t *testing.T) {
+	t.Run("explicit write retries enabled for generic 429", func(t *testing.T) {
 		calls := 0
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls++
@@ -340,13 +508,12 @@ func TestRateLimitPostPolicies(t *testing.T) {
 		assert.Equal(t, 2, calls)
 	})
 
-	t.Run("non-POST write methods ignore unprocessed header by default", func(t *testing.T) {
+	t.Run("generic non-POST REST write methods require explicit write retries", func(t *testing.T) {
 		for _, method := range []string{http.MethodPut, http.MethodDelete, http.MethodPatch} {
 			t.Run(method, func(t *testing.T) {
 				calls := 0
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					calls++
-					w.Header().Set("X-Request-Processed", "false")
 					w.Header().Set("Retry-After", "1")
 					w.WriteHeader(http.StatusTooManyRequests)
 				}))
@@ -357,7 +524,7 @@ func TestRateLimitPostPolicies(t *testing.T) {
 				c.sleep = func(context.Context, time.Duration) error { return nil }
 				_, err = c.REST(context.Background(), method, "/v1/page/Test", nil, nil, "")
 				require.NoError(t, err)
-				assert.Equal(t, 1, calls, "default policy retries only GET/HEAD and POST with header")
+				assert.Equal(t, 1, calls)
 
 				calls = 0
 				c, err = New(srv.URL+"/w/api.php", WithRateLimitRetries(3), WithRateLimitRetryWrites(true))
@@ -365,7 +532,7 @@ func TestRateLimitPostPolicies(t *testing.T) {
 				c.sleep = func(context.Context, time.Duration) error { return nil }
 				_, err = c.REST(context.Background(), method, "/v1/page/Test", nil, nil, "")
 				require.NoError(t, err)
-				assert.Equal(t, 4, calls, "explicit write retry retries %s", method)
+				assert.Equal(t, 4, calls)
 			})
 		}
 	})
@@ -479,7 +646,7 @@ func TestRESTFetchAndUploadRateLimitRetries(t *testing.T) {
 		assert.Equal(t, 2, calls)
 	})
 
-	t.Run("Upload chunk retry preserves offset and content", func(t *testing.T) {
+	t.Run("Upload chunk retry on HTTP 200 and 429 ratelimited preserves offset and content", func(t *testing.T) {
 		data := []byte(strings.Repeat("0123456789abcdef", 600)) // 9600 bytes
 		type seen struct {
 			offset  string
@@ -500,9 +667,15 @@ func TestRESTFetchAndUploadRateLimitRetries(t *testing.T) {
 				f.Close()
 				chunks = append(chunks, seen{offset: r.FormValue("offset"), content: string(b)})
 				if len(chunks) == 1 {
-					w.Header().Set("X-Request-Processed", "false")
-					w.Header().Set("Retry-After", "1")
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("MediaWiki-API-Error", "ratelimited")
 					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = w.Write([]byte(`{"error":{"code":"ratelimited","info":"slow"}}`))
+					return
+				}
+				if len(chunks) == 2 {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"error":{"code":"ratelimited","info":"slow"}}`))
 					return
 				}
 				_, _ = w.Write([]byte(`{"upload":{"result":"Continue","filekey":"fk1"}}`))
@@ -517,12 +690,13 @@ func TestRESTFetchAndUploadRateLimitRetries(t *testing.T) {
 		res, err := c.Upload(context.Background(), "Test.bin", bytes.NewReader(data), int64(len(data)), UploadOptions{ChunkSize: 5000})
 		require.NoError(t, err)
 		assert.Equal(t, "Test.bin", res.FileName)
-		require.Len(t, chunks, 3)
+		require.Len(t, chunks, 4)
 		assert.Equal(t, "0", chunks[0].offset)
 		assert.Equal(t, "0", chunks[1].offset)
-		assert.Equal(t, chunks[0].content, chunks[1].content)
-		assert.Equal(t, "5000", chunks[2].offset)
-		assert.Equal(t, string(data), chunks[1].content+chunks[2].content)
+		assert.Equal(t, "0", chunks[2].offset)
+		assert.Equal(t, chunks[0].content, chunks[2].content)
+		assert.Equal(t, "5000", chunks[3].offset)
+		assert.Equal(t, string(data), chunks[2].content+chunks[3].content)
 	})
 }
 

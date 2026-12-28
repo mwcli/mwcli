@@ -43,7 +43,7 @@ mw
 └── version
 ```
 
-`--wiki WIKI` accepts a site name, an alias, a host, or the URL of a page of the wiki or of its `api.php`. See [Choosing a wiki](wikis.md) for the target selection order. `--retry N` is a global flag (default `3`) controlling HTTP 429 retries; setting it explicitly also enables retries for write requests that may be applied twice (see [Rate limits](api.md#rate-limits)). Every command prints its own help with `-h, --help`.
+`--wiki WIKI` accepts a site name, an alias, a host, or the URL of a page of the wiki or of its `api.php`. See [Choosing a wiki](wikis.md) for the target selection order. `--retry N` is a global flag (default `3`) controlling retries for HTTP 429 and MediaWiki API `ratelimited` responses; setting it explicitly also enables retries for generic HTTP 429 write requests that may be applied twice (see [Rate limits](api.md#rate-limits)). Every command prints its own help with `-h, --help`.
 
 ## Environment
 

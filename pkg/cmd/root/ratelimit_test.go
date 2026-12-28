@@ -58,7 +58,7 @@ func TestRetryFlagHelpAndNegative(t *testing.T) {
 	out, _, err := runWithFactory(t, f, "page", "edit", "--help")
 	require.NoError(t, err)
 	assert.Contains(t, out.String(), "--retry int")
-	assert.Contains(t, out.String(), "write requests that may be applied twice")
+	assert.Contains(t, out.String(), "generic HTTP 429 write requests")
 
 	_, _, err = runWithFactory(t, f, "page", "view", "Main", "--retry", "-1")
 	require.Error(t, err)
@@ -90,7 +90,7 @@ func TestCLI429RetryPageView(t *testing.T) {
 }
 
 func TestCLI429PostPolicies(t *testing.T) {
-	newEditServer := func(headerOnFirst, headerOnSecond bool, succeedOn int32) (*httptest.Server, *atomic.Int32) {
+	newEditServer := func(mode string, succeedOn int32) (*httptest.Server, *atomic.Int32) {
 		var edits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_ = r.ParseForm()
@@ -106,10 +106,19 @@ func TestCLI429PostPolicies(t *testing.T) {
 			n := edits.Add(1)
 			if n < succeedOn {
 				w.Header().Set("Retry-After", "1")
-				if (n == 1 && headerOnFirst) || (n == 2 && headerOnSecond) {
-					w.Header().Set("X-Request-Processed", "false")
+				switch mode {
+				case "mw429":
+					w.Header().Set("MediaWiki-API-Error", "ratelimited")
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = w.Write([]byte(`{"error":{"code":"ratelimited","info":"slow"}}`))
+				case "mw200":
+					w.Header().Set("MediaWiki-API-Error", "ratelimited")
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"error":{"code":"ratelimited","info":"slow"}}`))
+				default:
+					w.WriteHeader(http.StatusTooManyRequests)
 				}
-				w.WriteHeader(http.StatusTooManyRequests)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -121,8 +130,8 @@ func TestCLI429PostPolicies(t *testing.T) {
 
 	tok := &config.Account{Auth: config.AuthOAuth2, OAuthToken: "t"}
 
-	t.Run("default skips POST without unprocessed header", func(t *testing.T) {
-		srv, edits := newEditServer(false, false, 2)
+	t.Run("default skips generic 429 POST", func(t *testing.T) {
+		srv, edits := newEditServer("generic429", 2)
 		f, _ := testFactory(t, srv.URL+"/w/api.php", tok)
 		_, _, err := runWithFactory(t, f, "page", "edit", "Sand", "--text", "hi")
 		require.Error(t, err)
@@ -130,17 +139,26 @@ func TestCLI429PostPolicies(t *testing.T) {
 		assert.Equal(t, int32(1), edits.Load())
 	})
 
-	t.Run("default retries POST with X-Request-Processed false", func(t *testing.T) {
-		srv, edits := newEditServer(true, false, 2)
+	t.Run("default retries POST on MediaWiki 429 ratelimited", func(t *testing.T) {
+		srv, edits := newEditServer("mw429", 2)
 		f, _ := testFactory(t, srv.URL+"/w/api.php", tok)
 		_, errBuf, err := runWithFactory(t, f, "page", "edit", "Sand", "--text", "hi")
 		require.NoError(t, err)
 		assert.Equal(t, int32(2), edits.Load())
-		assert.Contains(t, errBuf.String(), "Retrying in 1s (1/3)")
+		assert.Contains(t, errBuf.String(), "HTTP 429: rate limited. Retrying in 1s (1/3)...")
 	})
 
-	t.Run("explicit --retry 3 retries POST without header", func(t *testing.T) {
-		srv, edits := newEditServer(false, false, 2)
+	t.Run("default retries POST on MediaWiki HTTP 200 ratelimited", func(t *testing.T) {
+		srv, edits := newEditServer("mw200", 2)
+		f, _ := testFactory(t, srv.URL+"/w/api.php", tok)
+		_, errBuf, err := runWithFactory(t, f, "page", "edit", "Sand", "--text", "hi")
+		require.NoError(t, err)
+		assert.Equal(t, int32(2), edits.Load())
+		assert.Contains(t, errBuf.String(), "MediaWiki API rate limited. Retrying in 1s (1/3)...")
+	})
+
+	t.Run("explicit --retry 3 retries generic 429 POST", func(t *testing.T) {
+		srv, edits := newEditServer("generic429", 2)
 		f, _ := testFactory(t, srv.URL+"/w/api.php", tok)
 		_, _, err := runWithFactory(t, f, "page", "edit", "Sand", "--text", "hi", "--retry", "3")
 		require.NoError(t, err)

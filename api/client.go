@@ -2,6 +2,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,12 +48,12 @@ type Client struct {
 	// sleep waits, which tests replace.
 	maxlag   int
 	onMaxlag func(wait time.Duration, lag string)
-	// rateLimitRetries is the maximum retries for HTTP 429 responses;
-	// rateLimitRetryWrites allows retrying non-safe methods without
-	// X-Request-Processed: false.
+	// rateLimitRetries is the maximum retries for rate-limited responses
+	// (HTTP 429 and MediaWiki API ratelimited); rateLimitRetryWrites allows
+	// retrying generic HTTP 429 responses on non-safe methods.
 	rateLimitRetries     int
 	rateLimitRetryWrites bool
-	onRateLimit          func(wait time.Duration, attempt, maxRetries int)
+	onRateLimit          func(statusCode int, wait time.Duration, attempt, maxRetries int)
 	sleep                func(ctx context.Context, d time.Duration) error
 	now                  func() time.Time
 	// oauth1 signs every request to the API host with OAuth 1.0a.
@@ -151,8 +152,9 @@ const MaxRateLimitWait = 60 * time.Second
 
 const rateLimitBaseBackoff = 5 * time.Second
 
-// WithRateLimitRetries sets the maximum number of retries for HTTP 429
-// responses. Values below 0 are treated as 0.
+// WithRateLimitRetries sets the maximum number of retries for rate-limited
+// responses (HTTP 429 and MediaWiki API ratelimited). Values below 0 are
+// treated as 0.
 func WithRateLimitRetries(n int) Option {
 	return func(c *Client) {
 		if n < 0 {
@@ -162,16 +164,17 @@ func WithRateLimitRetries(n int) Option {
 	}
 }
 
-// WithRateLimitRetryWrites controls whether HTTP 429 retries also apply to
-// non-safe methods (such as POST) when the response does not carry
-// X-Request-Processed: false.
+// WithRateLimitRetryWrites controls whether generic HTTP 429 retries also
+// apply to non-safe methods (such as POST, PUT, DELETE, PATCH and uploads)
+// when the response does not identify MediaWiki's ratelimited error.
 func WithRateLimitRetryWrites(allow bool) Option {
 	return func(c *Client) { c.rateLimitRetryWrites = allow }
 }
 
-// OnRateLimit calls f before each wait for an HTTP 429 retry, with the wait,
-// the 1-based attempt number, and the configured maximum retries.
-func OnRateLimit(f func(wait time.Duration, attempt, maxRetries int)) Option {
+// OnRateLimit calls f before each wait for a rate-limited retry, with the
+// HTTP status code (200 or 429), the wait, the 1-based attempt number, and
+// the configured maximum retries.
+func OnRateLimit(f func(statusCode int, wait time.Duration, attempt, maxRetries int)) Option {
 	return func(c *Client) { c.onRateLimit = f }
 }
 
@@ -374,7 +377,8 @@ func (c *Client) Raw(ctx context.Context, method string, params url.Values) ([]b
 		if err != nil {
 			var he *HTTPError
 			if errors.As(err, &he) && he.StatusCode == http.StatusTooManyRequests {
-				retried, werr := c.waitRateLimit(ctx, method, header, rateRetry)
+				mwRL := isMediaWikiRateLimited(header, []byte(he.Body))
+				retried, werr := c.waitRateLimit(ctx, http.StatusTooManyRequests, method, mwRL, header, rateRetry)
 				if werr != nil {
 					return nil, werr
 				}
@@ -385,19 +389,30 @@ func (c *Client) Raw(ctx context.Context, method string, params url.Values) ([]b
 			}
 			return body, err
 		}
-		if maxlagRetry >= maxlagRetries || !isMaxlag(body) {
-			return body, nil
+		if maxlagRetry < maxlagRetries && isMaxlag(body) {
+			// The wiki refused the request before doing anything, as its database
+			// replicas lag, so it is safe to send again, a POST too.
+			wait := c.retryAfter(header)
+			if c.onMaxlag != nil {
+				c.onMaxlag(wait, header.Get("X-Database-Lag"))
+			}
+			if err := c.sleep(ctx, wait); err != nil {
+				return nil, err
+			}
+			maxlagRetry++
+			continue
 		}
-		// The wiki refused the request before doing anything, as its database
-		// replicas lag, so it is safe to send again, a POST too.
-		wait := c.retryAfter(header)
-		if c.onMaxlag != nil {
-			c.onMaxlag(wait, header.Get("X-Database-Lag"))
+		if isMediaWikiRateLimited(header, body) {
+			retried, werr := c.waitRateLimit(ctx, http.StatusOK, method, true, header, rateRetry)
+			if werr != nil {
+				return nil, werr
+			}
+			if retried {
+				rateRetry++
+				continue
+			}
 		}
-		if err := c.sleep(ctx, wait); err != nil {
-			return nil, err
-		}
-		maxlagRetry++
+		return body, nil
 	}
 }
 
@@ -498,27 +513,63 @@ func isSafeMethod(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead
 }
 
-// isRequestUnprocessed reports whether the response carries the non-standard
-// X-Request-Processed: false header guaranteeing the request was rejected
-// before execution. Callers check this per response without carrying it over.
-func isRequestUnprocessed(h http.Header) bool {
-	return strings.EqualFold(strings.TrimSpace(h.Get("X-Request-Processed")), "false")
+// isRateLimitedBody inspects a MediaWiki API JSON response body for errors.
+// It returns matched=true only when every reported error has code
+// "ratelimited", and hasOtherError=true when any non-ratelimited error exists.
+func isRateLimitedBody(body []byte) (matched, hasOtherError bool) {
+	var envelope struct {
+		Error  *struct{ Code string }  `json:"error"`
+		Errors []struct{ Code string } `json:"errors"`
+	}
+	if len(bytes.TrimSpace(body)) == 0 || json.Unmarshal(body, &envelope) != nil {
+		return false, false
+	}
+	if envelope.Error != nil && envelope.Error.Code != "" {
+		if envelope.Error.Code == "ratelimited" {
+			return true, false
+		}
+		return false, true
+	}
+	if len(envelope.Errors) > 0 {
+		for _, e := range envelope.Errors {
+			if e.Code != "ratelimited" {
+				return false, true
+			}
+		}
+		return true, false
+	}
+	return false, false
 }
 
-func (c *Client) canRetryRateLimit(method string, h http.Header) bool {
-	if isSafeMethod(method) || c.rateLimitRetryWrites {
+// isMediaWikiRateLimited reports whether an Action API response signals
+// MediaWiki's official ratelimited error via JSON error code or the
+// MediaWiki-API-Error header, without mixing in any other error code.
+func isMediaWikiRateLimited(h http.Header, body []byte) bool {
+	matched, hasOther := isRateLimitedBody(body)
+	if hasOther {
+		return false
+	}
+	if matched {
 		return true
 	}
-	return method == http.MethodPost && isRequestUnprocessed(h)
+	return strings.EqualFold(strings.TrimSpace(h.Get("MediaWiki-API-Error")), "ratelimited")
 }
 
-// rateLimitDelay returns how long to wait before retrying an HTTP 429 response
-// and true when policy and headers permit another attempt.
-func (c *Client) rateLimitDelay(method string, h http.Header, attempt int) (time.Duration, bool) {
+func (c *Client) canRetryHTTP429(method string, mwRateLimited bool) bool {
+	return isSafeMethod(method) || c.rateLimitRetryWrites || mwRateLimited
+}
+
+// rateLimitDelay returns how long to wait before retrying a rate-limited
+// response and true when policy and headers permit another attempt.
+func (c *Client) rateLimitDelay(statusCode int, method string, mwRateLimited bool, h http.Header, attempt int) (time.Duration, bool) {
 	if attempt >= c.rateLimitRetries {
 		return 0, false
 	}
-	if !c.canRetryRateLimit(method, h) {
+	if statusCode == http.StatusTooManyRequests {
+		if !c.canRetryHTTP429(method, mwRateLimited) {
+			return 0, false
+		}
+	} else if !mwRateLimited {
 		return 0, false
 	}
 	wait, ok := parseRetryAfter(h, c.currentTime())
@@ -531,21 +582,21 @@ func (c *Client) rateLimitDelay(method string, h http.Header, attempt int) (time
 	return wait, true
 }
 
-func (c *Client) sleepRateLimit(ctx context.Context, wait time.Duration, attempt int) error {
+func (c *Client) sleepRateLimit(ctx context.Context, statusCode int, wait time.Duration, attempt int) error {
 	if c.onRateLimit != nil {
-		c.onRateLimit(wait, attempt+1, c.rateLimitRetries)
+		c.onRateLimit(statusCode, wait, attempt+1, c.rateLimitRetries)
 	}
 	return c.sleep(ctx, wait)
 }
 
-// waitRateLimit sleeps before retrying an HTTP 429 response when permitted by
-// policy and headers. It returns (true, nil) when the caller should retry.
-func (c *Client) waitRateLimit(ctx context.Context, method string, h http.Header, attempt int) (bool, error) {
-	wait, ok := c.rateLimitDelay(method, h, attempt)
+// waitRateLimit sleeps before retrying a rate-limited response when permitted
+// by policy and headers. It returns (true, nil) when the caller should retry.
+func (c *Client) waitRateLimit(ctx context.Context, statusCode int, method string, mwRateLimited bool, h http.Header, attempt int) (bool, error) {
+	wait, ok := c.rateLimitDelay(statusCode, method, mwRateLimited, h, attempt)
 	if !ok {
 		return false, nil
 	}
-	if err := c.sleepRateLimit(ctx, wait, attempt); err != nil {
+	if err := c.sleepRateLimit(ctx, statusCode, wait, attempt); err != nil {
 		return false, err
 	}
 	return true, nil

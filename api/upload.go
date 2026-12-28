@@ -239,14 +239,16 @@ func warningText(raw json.RawMessage) string {
 }
 
 // multipartWithRetry calls multipart with a fresh SectionReader on each
-// attempt, retrying HTTP 429 responses when permitted by policy.
+// attempt, retrying HTTP 429 and MediaWiki API ratelimited responses when
+// permitted by policy.
 func (c *Client) multipartWithRetry(ctx context.Context, params url.Values, field, filename string, r io.ReaderAt, offset, n int64) ([]byte, error) {
 	for rateRetry := 0; ; {
 		body, header, err := c.multipart(ctx, params, field, filename, io.NewSectionReader(r, offset, n), n)
 		if err != nil {
 			var he *HTTPError
 			if errors.As(err, &he) && he.StatusCode == http.StatusTooManyRequests {
-				retried, werr := c.waitRateLimit(ctx, http.MethodPost, header, rateRetry)
+				mwRL := isMediaWikiRateLimited(header, []byte(he.Body))
+				retried, werr := c.waitRateLimit(ctx, http.StatusTooManyRequests, http.MethodPost, mwRL, header, rateRetry)
 				if werr != nil {
 					return nil, werr
 				}
@@ -255,8 +257,19 @@ func (c *Client) multipartWithRetry(ctx context.Context, params url.Values, fiel
 					continue
 				}
 			}
+			return body, err
 		}
-		return body, err
+		if isMediaWikiRateLimited(header, body) {
+			retried, werr := c.waitRateLimit(ctx, http.StatusOK, http.MethodPost, true, header, rateRetry)
+			if werr != nil {
+				return nil, werr
+			}
+			if retried {
+				rateRetry++
+				continue
+			}
+		}
+		return body, nil
 	}
 }
 

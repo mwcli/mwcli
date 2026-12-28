@@ -47,7 +47,7 @@ func NewCmdRoot(f *cmdutil.Factory) *cobra.Command {
 		&f.Retry,
 		"retry",
 		cmdutil.DefaultRetry,
-		"Maximum retries for HTTP 429 responses. Setting this explicitly also enables retries for write requests that may be applied twice",
+		"Maximum retries for rate-limited responses (HTTP 429 and MediaWiki API ratelimited). Setting this explicitly also enables retries for generic HTTP 429 write requests that may be applied twice",
 	)
 	cmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
 		return &cmdutil.FlagError{Err: err}

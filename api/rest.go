@@ -90,10 +90,10 @@ func (c *Client) REST(ctx context.Context, method, path string, query url.Values
 			return nil, err
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
-			if wait, ok := c.rateLimitDelay(method, resp.Header, rateRetry); ok {
+			if wait, ok := c.rateLimitDelay(http.StatusTooManyRequests, method, false, resp.Header, rateRetry); ok {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()
-				if err := c.sleepRateLimit(ctx, wait, rateRetry); err != nil {
+				if err := c.sleepRateLimit(ctx, http.StatusTooManyRequests, wait, rateRetry); err != nil {
 					return nil, err
 				}
 				rateRetry++

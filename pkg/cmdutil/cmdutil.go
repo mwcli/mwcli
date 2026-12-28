@@ -544,8 +544,12 @@ func (f *Factory) ClientOptions(account *config.Account) []api.Option {
 	return append(opts,
 		api.WithRateLimitRetries(f.Retry),
 		api.WithRateLimitRetryWrites(f.RetryExplicit && f.Retry > 0),
-		api.OnRateLimit(func(wait time.Duration, attempt, maxRetries int) {
-			fmt.Fprintf(errOut, "HTTP 429: rate limited. Retrying in %s (%d/%d)...\n", wait, attempt, maxRetries)
+		api.OnRateLimit(func(statusCode int, wait time.Duration, attempt, maxRetries int) {
+			if statusCode == http.StatusTooManyRequests {
+				fmt.Fprintf(errOut, "HTTP 429: rate limited. Retrying in %s (%d/%d)...\n", wait, attempt, maxRetries)
+				return
+			}
+			fmt.Fprintf(errOut, "MediaWiki API rate limited. Retrying in %s (%d/%d)...\n", wait, attempt, maxRetries)
 		}),
 	)
 }
