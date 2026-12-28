@@ -173,9 +173,9 @@ func TestRateLimitLong429BodyInspection(t *testing.T) {
 				StatusCode: http.StatusTooManyRequests,
 				Status:     "429 Too Many Requests",
 				Header: http.Header{
-					"Content-Type":        {"application/json"},
-					"MediaWiki-API-Error": {"ratelimited"},
-					"Retry-After":         {"1"},
+					"Content-Type": {"application/json"},
+					http.CanonicalHeaderKey("MediaWiki-API-Error"): {"ratelimited"},
+					"Retry-After": {"1"},
 				},
 				Body:    io.NopCloser(&partialErrReader{data: []byte(`{"error":{"code":"ratelimited"`), err: io.ErrUnexpectedEOF}),
 				Request: r,
