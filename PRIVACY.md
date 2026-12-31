@@ -18,7 +18,7 @@ The configuration directory is `MW_CONFIG_DIR`, else `$XDG_CONFIG_HOME/mw`, else
 Credentials are in a **plain text file** in these cases:
 
 - **You use `--insecure-storage`**: they go in `config.yml`.
-- **The keyring cannot save them**, for example because it is unavailable or they are too large for it: `mw` prints a warning and saves them in `config.yml`, where they stay until you log in again or log out.
+- **The keyring cannot save them**, for example because it is unavailable or they are too large for it: `mw` prints a warning and saves them in `config.yml`, where they stay until you log out, or log in again and the keyring can save them.
 - **Versions before 0.5.0**: they do not use the keyring, and keep OAuth tokens and session cookies in `hosts.yml` in the configuration directory. Later versions neither read nor remove that file.
 - **Backups**: when a new version changes the format of `config.yml`, `mw` keeps the previous file next to it and prints its name. The backup holds any credentials that were in that file.
 
@@ -28,7 +28,7 @@ On Linux and macOS, `mw` makes the files that can hold credentials readable only
 
 ## What mw sends, and to whom
 
-`mw` contacts a wiki only while a command you run needs it: the wiki you name, else your default wiki, else `en.wikipedia.org`. `mw auth status` checks every wiki you are logged in to. Depending on the command, requests contain:
+`mw` contacts a wiki only while a command you run needs it: the wiki you name, else your default wiki, else `en.wikipedia.org`. `mw auth status` checks each stored login, unless you limit it to one wiki with `--wiki`. Depending on the command, requests contain:
 
 - your credentials for the wiki, to log in and to act as your account
 - what you ask for or submit: page titles, searches, page text, edit summaries, files and their descriptions, and API parameters
@@ -47,9 +47,9 @@ Some requests involve other addresses:
 ## Security
 
 - Requests to an `https://` address are encrypted in transit and the server's certificate is checked. **If you choose a wiki with an `http://` address, everything sent to it is unencrypted**, credentials included.
-- `mw` does not follow a redirect of a request that logs in with a password or bot password, edits or uploads, so that its contents do not go to another address. The token requests of a browser login do not have this protection.
-- `mw` does not add your OAuth credentials to a file download from another host, such as a media server.
-- Browser login with OAuth 2 requires `https://` and uses PKCE.
+- `mw` does not follow a redirect of a request that logs in with a password or bot password, edits or uploads, so that its contents do not go to another address. The requests that get or refresh the tokens of a browser login do not have this protection.
+- `mw` adds your OAuth credentials only to requests to the wiki's own address, not to a file download from another host, such as a media server. If the wiki redirects a read or a download, they can follow to the same host, even at an unencrypted `http://` address, and an OAuth 2 token also to its subdomains; they do not go to other hosts.
+- Browser login requires `https://`; with OAuth 2 it also uses PKCE.
 
 These describe the current version; older versions may lack some of them.
 
