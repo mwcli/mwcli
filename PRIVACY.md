@@ -8,46 +8,72 @@ mwcli (`mw`) is a command-line client that runs on your computer and talks direc
 
 | Data | Where |
 | :-- | :-- |
-| Credentials you log in with: OAuth tokens and consumer keys, bot passwords, session cookies, and an account password only with `--save-password` | the system keyring (Windows Credential Manager, macOS Keychain, or the Secret Service on Linux); see below for when they are in a file |
-| Settings: wikis and their API addresses, account names, OAuth client IDs, how each account logs in | `config.yml` in the configuration directory |
+| Credentials: OAuth 2 access and refresh tokens, OAuth 1.0a consumer secrets, access tokens and access secrets, bot passwords, session cookies, and an account password only with `--save-password` | the system keyring (Windows Credential Manager, macOS Keychain, or the Secret Service on Linux), or a file in the cases below |
+| Settings: wikis and their API addresses, account and bot login names, OAuth 2 client IDs, OAuth 1.0a consumer keys, how each account logs in | `config.yml` in the configuration directory |
 | API addresses found for wikis you did not add, with the time they were found | `apis.yml` in the cache directory; no credentials |
 | Pages and files you download | where you choose to save them |
 
-- The configuration directory is `MW_CONFIG_DIR`, else `$XDG_CONFIG_HOME/mw`, else `%AppData%\mw` on Windows, else `~/.config/mw`. The cache directory is `MW_CACHE_DIR`, else `mw` in your user cache directory.
-- **Credentials are in plain text in `config.yml`** when you use `--insecure-storage`, or when the keyring is unavailable; in that case `mw` prints a warning.
-- **Versions before 0.5.0 do not use the keyring.** They keep OAuth tokens and session cookies in plain text in `hosts.yml` in the configuration directory.
-- When a new version changes the format of `config.yml`, `mw` keeps the previous file next to it as a backup and prints its name. The backup holds any credentials that were in that file, and `mw auth logout` does not change it.
-- On Linux and macOS, `mw` makes the files that can hold credentials readable only by you. On Windows, they have the access rights of the directory they are in, by default your user profile.
-- `mw` writes no log files. Your shell may keep the commands you type in its history.
+The configuration directory is `MW_CONFIG_DIR`, else `$XDG_CONFIG_HOME/mw`, else `%AppData%\mw` on Windows, else `~/.config/mw`. The cache directory is `MW_CACHE_DIR`, else `mw` in your user cache directory.
+
+Credentials are in a **plain text file** in these cases:
+
+- **You use `--insecure-storage`**: they go in `config.yml`.
+- **The keyring is unavailable when you log in**: `mw` prints a warning and saves them in `config.yml`, where they stay until you log in again or log out.
+- **Versions before 0.5.0**: they do not use the keyring, and keep OAuth tokens and session cookies in `hosts.yml` in the configuration directory. Later versions neither read nor remove that file.
+- **Backups**: when a new version changes the format of `config.yml`, `mw` keeps the previous file next to it and prints its name. The backup holds any credentials that were in that file.
+
+On Linux and macOS, `mw` makes the files that can hold credentials readable only by you. On Windows, they have the access rights of the directory they are in, by default your user profile.
+
+`mw` writes no log files. `mw auth token` and `mw auth status --show-token` print credentials on request, so keep their output out of shared terminals and CI logs. Your shell may keep the commands you type in its history.
 
 ## What mw sends, and to whom
 
-`mw` sends requests to the wiki you name, or to your default wiki, when you run a command that needs it. Depending on the command, they contain:
+`mw` contacts a wiki only while a command you run needs it: the wiki you name, else your default wiki, else `en.wikipedia.org`. `mw auth status` checks every wiki you are logged in to. Depending on the command, requests contain:
 
-- your credentials for that wiki, to log in and to act as your account
+- your credentials for the wiki, to log in and to act as your account
 - what you ask for or submit: page titles, searches, page text, edit summaries, files and their descriptions, and API parameters
 - the version of `mw`, in the `User-Agent` header
 
-As with any network request, the wiki also sees your IP address. Related requests can go to other addresses:
+**The operator of the wiki can see everything that reaches its server**: these requests, the account they come from, their time and your IP address. Each operator decides how it keeps, uses, shares and deletes them, so read that wiki's privacy policy. The mwcli project has no access to that data and cannot delete it, and uses no other company to process your data.
 
-- wikis that you set up to share one login (a farm) receive that login when you use them
-- a file download can go to the media server that the wiki names, and a request can follow a redirect that the wiki sends
-- browser login opens the wiki in your browser, which returns to `mw` on your own computer at `localhost`
+Some requests involve other addresses:
 
-Requests to an `https://` address are encrypted. If you choose a wiki with an `http://` address, everything sent to it, credentials included, is not encrypted.
+- **Wikis that share a login**: wikis in one farm use the same login, so each receives it when you use that wiki. Wikimedia projects, such as Wikipedia, Wikimedia Commons and Wikidata, are a built-in farm; you can set up others.
+- **Media servers and redirects**: a file download can go to a media server the wiki names, and a read request can follow a redirect the wiki sends.
+- **Browser login**: `--web` opens the wiki in your browser. With OAuth 2 the browser returns to `mw` at `localhost` on your own computer; with OAuth 1.0a the wiki shows a code that you enter in `mw`.
 
-**Edits and uploads are published on the wiki** under your account name, usually for anyone to see and permanently in the page history. `mw` submits them only when you run a command that does so.
+**Edits and uploads are recorded on the wiki under your account.** Depending on the wiki, they may be public, and earlier versions may stay in its history after a page or file is changed or deleted.
 
-Each wiki is run by its own operator, who decides how it keeps, uses, shares and deletes what it receives. Read that wiki's privacy policy; the mwcli project has no access to that data and cannot delete it. The mwcli project uses no other company to process your data.
+## Security
 
-## Your choices: keeping and deleting data
+- Requests to an `https://` address are encrypted in transit and the server's certificate is checked. **If you choose a wiki with an `http://` address, everything sent to it is unencrypted**, credentials included.
+- `mw` does not follow a redirect of a request that logs in, edits or uploads, so that its contents do not go to another address.
+- `mw` does not add your OAuth credentials to a file download from another host, such as a media server.
+- Browser login with OAuth 2 requires `https://` and uses PKCE.
 
-`mw` keeps stored data until you remove it.
+These describe the current version; older versions may lack some of them.
 
-- `mw auth logout` removes a stored account and its credentials from your computer. It does not revoke an OAuth token or a bot password: do that on the wiki, at `Special:OAuthConsumerRegistration/list` or `Special:BotPasswords`.
-- To remove everything, log out of each account, then delete the configuration and cache directories. If you used a version before 0.5.0, also delete `hosts.yml`; later versions do not read or remove it.
+## Your consent and choices
+
+You decide what `mw` stores and sends by the commands you run:
+
+- Logging in stores the login and sends it to that wiki, and to the wikis that share it, when you use them. You can read public wikis without logging in.
+- An edit, upload or other change is sent only when you run a command that makes it.
+- `--save-password` and `--insecure-storage` are off unless you give them.
 - To store no credentials, pass an OAuth 2 token in the `MW_TOKEN` environment variable.
-- Uninstalling `mw` does not delete these files or keyring entries.
+
+You can withdraw at any time by logging out, deleting the stored data and revoking the credential on the wiki.
+
+## Keeping and deleting data
+
+`mw` keeps stored data until you remove it. Uninstalling `mw` does not delete it.
+
+1. **Log out** of each account with `mw auth logout`. This removes the account from `config.yml` and asks the keyring to delete its credentials. If `mw` warns that it could not, delete the entries named `mwcli` in the system keyring yourself.
+2. **Delete the configuration directory**, which also removes any backups and `hosts.yml`, **and the cache directory**. Logging out does not change backups or `hosts.yml`.
+3. **Revoke the credential on the wiki**, since logging out does not revoke OAuth tokens or bot passwords:
+   - a consumer you registered, such as an owner-only one: `Special:OAuthConsumerRegistration/list`
+   - access you granted in the browser: `Special:OAuthManageMyGrants`
+   - a bot password: `Special:BotPasswords`
 
 See [Authentication](https://github.com/mwcli/mwcli/blob/main/docs/auth.md) for how to limit what a credential can do.
 
