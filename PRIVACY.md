@@ -18,7 +18,7 @@ The configuration directory is `MW_CONFIG_DIR`, else `$XDG_CONFIG_HOME/mw`, else
 Credentials are in a **plain text file** in these cases:
 
 - **You use `--insecure-storage`**: they go in `config.yml`.
-- **The keyring is unavailable when you log in**: `mw` prints a warning and saves them in `config.yml`, where they stay until you log in again or log out.
+- **The keyring cannot save them**, for example because it is unavailable or they are too large for it: `mw` prints a warning and saves them in `config.yml`, where they stay until you log in again or log out.
 - **Versions before 0.5.0**: they do not use the keyring, and keep OAuth tokens and session cookies in `hosts.yml` in the configuration directory. Later versions neither read nor remove that file.
 - **Backups**: when a new version changes the format of `config.yml`, `mw` keeps the previous file next to it and prints its name. The backup holds any credentials that were in that file.
 
