@@ -26,6 +26,7 @@ It runs on Linux, macOS and Windows.
 - [API requests](docs/api.md): `mw api` for the Action API, with `--paginate` and `--jq`, and the REST API
 - [Commands](docs/command.md): the command tree, environment variables and exit status
 - [Example configuration](config.example.yaml): farms, aliases and login structure
+- [Privacy policy](https://github.com/mwcli/mwcli/blob/main/PRIVACY.md): what mw stores on your computer and sends to wikis
 
 Every command also prints its own help with `mw <command> --help`.
 

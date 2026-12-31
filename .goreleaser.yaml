@@ -41,6 +41,7 @@ winget:
     homepage: https://github.com/mwcli/mwcli
     publisher_url: https://github.com/mwcli
     publisher_support_url: https://github.com/mwcli/mwcli/issues
+    privacy_url: https://github.com/mwcli/mwcli/blob/main/PRIVACY.md
     release_notes_url: "https://github.com/mwcli/mwcli/releases/tag/{{ .Tag }}"
     tags: [mediawiki, wiki, wikipedia, cli]
     # Not submitted until microsoft/winget-pkgs accepts mwcli.mwcli as a new
