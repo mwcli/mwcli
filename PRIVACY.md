@@ -47,7 +47,7 @@ Some requests involve other addresses:
 ## Security
 
 - Requests to an `https://` address are encrypted in transit and the server's certificate is checked. **If you choose a wiki with an `http://` address, everything sent to it is unencrypted**, credentials included.
-- `mw` does not follow a redirect of a request that logs in, edits or uploads, so that its contents do not go to another address.
+- `mw` does not follow a redirect of a request that logs in with a password or bot password, edits or uploads, so that its contents do not go to another address. The token requests of a browser login do not have this protection.
 - `mw` does not add your OAuth credentials to a file download from another host, such as a media server.
 - Browser login with OAuth 2 requires `https://` and uses PKCE.
 
